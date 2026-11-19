@@ -1,0 +1,30 @@
+; تنظیمات اتصال فرانت‌اند دلفی VCL به بک‌اند دلفی یا سرور کلینیک
+; این فایل را در کنار فایل اجرایی به نام mehregan_client.ini کپی کنید.
+
+[Backend]
+; delphi_datasnap | delphi_rest | node_rest
+BackendMode=delphi_rest
+BaseUrl=http://127.0.0.1:8080
+; در صورت استفاده از DataSnap این پیشوند استفاده می‌شود (مثال: /datasnap/rest/TServerMethods1)
+DataSnapPrefix=/datasnap/rest/TServerMethods1
+ConnectTimeoutMs=6000
+ResponseTimeoutMs=15000
+
+[Endpoints]
+; نگاشت مسیرها برای سازگاری کامل با بک‌اند دلفی موجود شما
+HealthPath=/api/health
+AuthLoginPath=/api/auth/login
+AuthLivenessCreatePath=/api/auth/liveness/create-session
+PatientsPath=/api/patients
+TicketsPath=/api/tasks
+InvoicesPath=/api/invoices
+InvoicePayPath=/api/invoices/{id}/pay
+InvoiceVoucherPath=/api/invoices/{id}/voucher
+BaleInfoPath=/api/bale/config/clinic-info
+SmsStatusPath=/api/sms/status
+SmsSendPath=/api/sms/send-quick
+
+[Brand]
+ClinicNameFa=کلینیک اختصاصی حیوانات خانگی مهرگان
+DomainUrl=https://mehreganpetclinic.ir
+NeshanMapUrl=https://nshn.ir/32_bZnCYQxaMFQ

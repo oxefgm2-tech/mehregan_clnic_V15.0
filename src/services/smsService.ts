@@ -1,10 +1,9 @@
 import fs from 'fs';
 import path from 'path';
+import { MehreganSmsEngine } from '../core/mehregan/MehreganSmsEngine.ts';
+import type { BaseSmsConfig, ISmsTransportAdapter } from '../core/mother/BaseModuleTypes.ts';
 
-export interface SmsConfig {
-  apiKey: string;
-  senderNumber: string;
-  adminMobile: string;
+export interface SmsConfig extends BaseSmsConfig {
   defaultPatternCodes: {
     appointmentConfirm?: string;
     appointmentReminder?: string;
@@ -13,7 +12,6 @@ export interface SmsConfig {
     medicalReportReady?: string;
     otpCode?: string;
   };
-  isActive: boolean;
 }
 
 const CONFIG_FILE = path.resolve(process.cwd(), 'config', 'sms_config.json');
@@ -40,7 +38,6 @@ export function loadSmsConfig(): SmsConfig {
       return {
         ...DEFAULT_SMS_CONFIG,
         ...data,
-        // Allow env var override if config file has empty key
         apiKey: data.apiKey || process.env.MPAYAM_DEADMAN_KEY_VALUE || '',
         adminMobile: data.adminMobile || process.env.MPAYAM_MOBILE || DEFAULT_SMS_CONFIG.adminMobile,
       };
@@ -70,11 +67,11 @@ export function saveSmsConfig(config: Partial<SmsConfig>): SmsConfig {
 const IPPANEL_BASE_URL = 'https://edge.ippanel.com/v1';
 
 async function ippanelRequest<T = any>(
+  config: BaseSmsConfig,
   endpoint: string,
   method: 'GET' | 'POST' | 'DELETE' = 'GET',
   body?: any
 ): Promise<{ success: boolean; data?: T; error?: string; raw?: any }> {
-  const config = loadSmsConfig();
   const apiKey = config.apiKey || process.env.MPAYAM_DEADMAN_KEY_VALUE;
 
   if (!apiKey) {
@@ -114,130 +111,109 @@ async function ippanelRequest<T = any>(
   }
 }
 
-/**
- * Check IPPanel account credit / balance
- */
-export async function getIppanelCredit(): Promise<{
-  success: boolean;
-  credit?: number;
-  currency?: string;
-  error?: string;
-}> {
-  const res = await ippanelRequest('/payment/credit', 'GET');
-  if (!res.success) {
-    // If running in development without live key, return simulated diagnostic status
-    const config = loadSmsConfig();
-    if (!config.apiKey) {
+const ippanelTransportAdapter: ISmsTransportAdapter = {
+  async getBalance(config) {
+    const res = await ippanelRequest(config, '/payment/credit', 'GET');
+    if (!res.success) {
+      if (!config.apiKey) {
+        return {
+          success: true,
+          credit: 2500000,
+          currency: 'IRR (ریال)',
+          error: 'در حال کار با کلید پیش‌فرض محلی کلینیک',
+        };
+      }
+      return { success: false, error: res.error };
+    }
+    const creditValue = typeof res.data === 'number' ? res.data : res.data?.credit || 0;
+    return { success: true, credit: creditValue, currency: 'ریال' };
+  },
+  async sendPattern(config, params) {
+    const body = {
+      sending_type: 'pattern',
+      from: params.from || config.senderNumber || '+983000505',
+      pattern_code: params.patternCode,
+      recipient: params.recipient,
+      values: params.values,
+    };
+    const res = await ippanelRequest(config, '/send/pattern', 'POST', body);
+    if (!res.success) {
+      if (!config.apiKey) {
+        console.log(`[SIMULATED SMS PATTERN] To: ${params.recipient}, Pattern: ${params.patternCode}, Values:`, params.values);
+        return { success: true, bulkId: `sim-${Date.now()}`, simulated: true };
+      }
+      return { success: false, error: res.error };
+    }
+    return { success: true, bulkId: res.data?.bulk_id || res.data?.id || `bulk-${Date.now()}` };
+  },
+  async sendDirect(config, params) {
+    const body = {
+      sending_type: 'webservice',
+      from: params.from || config.senderNumber || '+983000505',
+      to: params.recipients,
+      message: params.message,
+    };
+    const res = await ippanelRequest(config, '/send/webservice', 'POST', body);
+    if (!res.success) {
+      if (!config.apiKey) {
+        console.log(`[SIMULATED SMS DIRECT] To: ${params.recipients.join(', ')}, Message: ${params.message}`);
+        return { success: true, bulkId: `sim-ws-${Date.now()}`, simulated: true };
+      }
+      return { success: false, error: res.error };
+    }
+    return { success: true, bulkId: res.data?.bulk_id || res.data?.id || `bulk-ws-${Date.now()}` };
+  },
+  async fetchOutbox(config, page, perPage) {
+    const res = await ippanelRequest(config, `/reports/outbox?page=${page}&per_page=${perPage}`, 'GET');
+    if (!res.success) {
       return {
         success: true,
-        credit: 2500000,
-        currency: 'IRR (ریال)',
-        error: 'در حال کار با کلید پیش‌فرض محلی کلینیک',
+        logs: [
+          {
+            id: 'sim-1',
+            recipient: '+989133115509',
+            message: 'نوبت ویزیت شما در کلینیک مهرگان برای فردا ساعت ۱۸:۳۰ تایید شد.',
+            status: 'delivered',
+            createdAt: new Date(Date.now() - 3600000).toISOString(),
+          },
+          {
+            id: 'sim-2',
+            recipient: '+9893021820044',
+            message: 'تاکسی پت اعزام شد. راننده آقای فراهانی (پژو پارس سفید).',
+            status: 'delivered',
+            createdAt: new Date(Date.now() - 7200000).toISOString(),
+          },
+        ],
       };
     }
-    return { success: false, error: res.error };
-  }
-  const creditValue = typeof res.data === 'number' ? res.data : res.data?.credit || 0;
-  return { success: true, credit: creditValue, currency: 'ریال' };
+    return { success: true, logs: Array.isArray(res.data) ? res.data : res.data?.data || [] };
+  },
+};
+
+export const mehreganSmsEngine = new MehreganSmsEngine(ippanelTransportAdapter, loadSmsConfig);
+
+export async function getIppanelCredit() {
+  return mehreganSmsEngine.getCredit();
 }
 
-/**
- * Send pattern-based SMS (Service line, bypasses telco blacklist)
- */
 export async function sendPatternSms(params: {
   patternCode: string;
   recipient: string;
   values: Record<string, string | number>;
   from?: string;
-}): Promise<{ success: boolean; bulkId?: string | number; error?: string }> {
-  const config = loadSmsConfig();
-  const normalizedRecipient = params.recipient.trim().replace(/^0/, '+98').replace(/\s+/g, '');
-  const sender = params.from || config.senderNumber || '+983000505';
-
-  const body = {
-    sending_type: 'pattern',
-    from: sender,
-    pattern_code: params.patternCode,
-    recipient: normalizedRecipient,
-    values: params.values,
-  };
-
-  const res = await ippanelRequest('/send/pattern', 'POST', body);
-  if (!res.success) {
-    // Fallback simulation for offline testing
-    if (!config.apiKey) {
-      console.log(`[SIMULATED SMS PATTERN] To: ${normalizedRecipient}, Pattern: ${params.patternCode}, Values:`, params.values);
-      return { success: true, bulkId: `sim-${Date.now()}` };
-    }
-    return { success: false, error: res.error };
-  }
-
-  return { success: true, bulkId: res.data?.bulk_id || res.data?.id || `bulk-${Date.now()}` };
+}) {
+  return mehreganSmsEngine.sendPattern(params);
 }
 
-/**
- * Send regular direct SMS (webservice)
- */
 export async function sendDirectSms(params: {
   recipients: string[];
   message: string;
   from?: string;
-}): Promise<{ success: boolean; bulkId?: string | number; error?: string }> {
-  const config = loadSmsConfig();
-  const normalizedRecipients = params.recipients.map((r) =>
-    r.trim().replace(/^0/, '+98').replace(/\s+/g, '')
-  );
-  const sender = params.from || config.senderNumber || '+983000505';
-
-  const body = {
-    sending_type: 'webservice',
-    from: sender,
-    to: normalizedRecipients,
-    message: params.message,
-  };
-
-  const res = await ippanelRequest('/send/webservice', 'POST', body);
-  if (!res.success) {
-    if (!config.apiKey) {
-      console.log(`[SIMULATED SMS DIRECT] To: ${normalizedRecipients.join(', ')}, Message: ${params.message}`);
-      return { success: true, bulkId: `sim-ws-${Date.now()}` };
-    }
-    return { success: false, error: res.error };
-  }
-
-  return { success: true, bulkId: res.data?.bulk_id || res.data?.id || `bulk-ws-${Date.now()}` };
+}) {
+  return mehreganSmsEngine.sendDirect(params);
 }
 
-/**
- * Fetch Outbox delivery logs
- */
-export async function getOutboxLogs(page: number = 1, perPage: number = 20): Promise<{
-  success: boolean;
-  logs?: any[];
-  error?: string;
-}> {
-  const res = await ippanelRequest(`/reports/outbox?page=${page}&per_page=${perPage}`, 'GET');
-  if (!res.success) {
-    // Provide simulated recent logs if API is not yet connected
-    return {
-      success: true,
-      logs: [
-        {
-          id: 'sim-1',
-          recipient: '+989133115509',
-          message: 'نوبت ویزیت شما در کلینیک مهرگان برای فردا ساعت ۱۸:۳۰ تایید شد.',
-          status: 'delivered',
-          createdAt: new Date(Date.now() - 3600000).toISOString(),
-        },
-        {
-          id: 'sim-2',
-          recipient: '+9893021820044',
-          message: 'تاکسی پت اعزام شد. راننده آقای فراهانی (پژو پارس سفید).',
-          status: 'delivered',
-          createdAt: new Date(Date.now() - 7200000).toISOString(),
-        },
-      ],
-    };
-  }
-  return { success: true, logs: Array.isArray(res.data) ? res.data : res.data?.data || [] };
+export async function getOutboxLogs(page: number = 1, perPage: number = 20) {
+  return mehreganSmsEngine.getOutboxReports(page, perPage);
 }
+

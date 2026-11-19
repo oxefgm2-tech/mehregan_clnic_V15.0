@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-11-11T06:32:26.612Z",
+  "timestamp": "2026-11-19T05:39:18.486Z",
   "allPassed": true,
   "suites": [
     {
@@ -59,12 +59,12 @@
     {
       "name": "P1_RECORDS_LIST_PERFORMANCE",
       "passed": true,
-      "details": "لیست پرونده‌ها تأیید شد: چینش LIFO، پنجره‌بندی Lazy (۲۵ رکورد در هر برگه)، بدون تگ تصویر، گره‌های DOM کارت: ~32 (≤۸۰۰)، و TTFR شبیه‌سازی: 41.61ms (≤۳۰۰ms روی ۹۱۸۱ پرونده).",
+      "details": "لیست پرونده‌ها تأیید شد: چینش LIFO، پنجره‌بندی Lazy (۲۵ رکورد در هر برگه)، بدون تگ تصویر، گره‌های DOM کارت: ~32 (≤۸۰۰)، و TTFR شبیه‌سازی: 40.67ms (≤۳۰۰ms روی ۹۱۸۱ پرونده).",
       "metrics": {
         "hasLIFO": true,
         "hasLazyWindow": true,
         "hasNoImgInCard": true,
-        "simulatedTtfrMs": 41.61187100000001,
+        "simulatedTtfrMs": 40.66747400000001,
         "nodesPerCard": 32
       }
     },

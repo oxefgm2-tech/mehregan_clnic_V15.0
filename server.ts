@@ -31,55 +31,45 @@ import {
 } from '@simplewebauthn/server';
 import { exec, execSync } from 'child_process';
 
+import { NodeCryptoProvider } from './src/core/mehregan/NodeCryptoProvider.ts';
+import {
+  MEHREGAN_DEFAULT_WORKING_HOURS,
+  MehreganAuthEngine,
+  MehreganTicketingEngine,
+  MehreganAccountingEngine,
+  MehreganBaleMessengerEngine,
+  MehreganBiometricEngine,
+} from './src/core/mehregan/index.ts';
+import {
+  loadSmsConfig,
+  saveSmsConfig,
+  getIppanelCredit,
+  sendPatternSms,
+  sendDirectSms,
+  getOutboxLogs,
+  mehreganSmsEngine,
+} from './src/services/smsService.ts';
+
 // ----------------------------------------------------
-// Self-contained Clinic Working Hours & Notifications
+// Live Child Engine Instances (Extending Cross-Project Mother Classes)
 // ----------------------------------------------------
-const DEFAULT_WORKING_HOURS_CONFIG = {
-  enabled: true,
-  timezone: 'Asia/Tehran' as const,
-  sections: {
-    medical: {
-      enabled: true,
-      days: {
-        saturday: { enabled: true, windows: [{ open: '09:00', close: '02:00' }] },
-        sunday: { enabled: true, windows: [{ open: '09:00', close: '02:00' }] },
-        monday: { enabled: true, windows: [{ open: '09:00', close: '02:00' }] },
-        tuesday: { enabled: true, windows: [{ open: '09:00', close: '02:00' }] },
-        wednesday: { enabled: true, windows: [{ open: '09:00', close: '02:00' }] },
-        thursday: { enabled: true, windows: [{ open: '09:00', close: '21:30' }] },
-        friday: { enabled: true, windows: [{ open: '10:00', close: '14:00' }, { open: '17:00', close: '02:00' }] },
-      },
-    },
-    petshop: {
-      enabled: true,
-      days: {
-        saturday: { enabled: true, windows: [{ open: '09:00', close: '21:30' }] },
-        sunday: { enabled: true, windows: [{ open: '09:00', close: '21:30' }] },
-        monday: { enabled: true, windows: [{ open: '09:00', close: '21:30' }] },
-        tuesday: { enabled: true, windows: [{ open: '09:00', close: '21:30' }] },
-        wednesday: { enabled: true, windows: [{ open: '09:00', close: '21:30' }] },
-        thursday: { enabled: true, windows: [{ open: '09:00', close: '21:30' }] },
-        friday: { enabled: true, windows: [{ open: '17:00', close: '21:30' }] },
-      },
-    },
-  },
-};
+const nodeCryptoProvider = new NodeCryptoProvider();
+const mehreganBaleEngine = new MehreganBaleMessengerEngine();
+const mehreganTicketingEngine = new MehreganTicketingEngine();
+const mehreganAccountingEngine = new MehreganAccountingEngine();
+const mehreganBiometricEngine = new MehreganBiometricEngine();
+const MEHREGAN_AUTH_SECRET =
+  (process.env.BIOMETRIC_AUDIT_SALT || process.env.AUTH_BOOTSTRAP_TOKEN || '').trim() ||
+  randomBytes(32).toString('hex');
+const mehreganAuthEngine = new MehreganAuthEngine(nodeCryptoProvider, MEHREGAN_AUTH_SECRET);
+
+// ----------------------------------------------------
+// Clinic Working Hours & Notifications (Powered by Child Engine)
+// ----------------------------------------------------
+const DEFAULT_WORKING_HOURS_CONFIG = MEHREGAN_DEFAULT_WORKING_HOURS;
 
 function summarizeWorkingHours(config?: any): string {
-  const cfg = config || DEFAULT_WORKING_HOURS_CONFIG;
-  if (!cfg.enabled) {
-    return 'تعطیل';
-  }
-  const med = cfg.sections?.medical;
-  const medParts: string[] = [];
-  if (med?.enabled) {
-    medParts.push('درمانی: شنبه تا چهارشنبه ۰۹:۰۰ الی ۰۲:۰۰ بامداد');
-    medParts.push('پنج‌شنبه ۰۹:۰۰ الی ۲۱:۳۰');
-    medParts.push('جمعه ۱۰:۰۰ الی ۱۴:۰۰ و ۱۷:۰۰ الی ۰۲:۰۰');
-  } else {
-    medParts.push('درمانی: غیرفعال');
-  }
-  return medParts.join(' | ');
+  return mehreganBaleEngine.summarizeWorkingHours(config);
 }
 
 const initialNotifications = [
@@ -133,317 +123,24 @@ const initialNotifications = [
 ];
 
 // ----------------------------------------------------
-// Self-contained SMS Service Helpers
-// ----------------------------------------------------
-interface SmsConfig {
-  apiKey: string;
-  senderNumber: string;
-  adminMobile: string;
-  defaultPatternCodes: {
-    appointmentConfirm?: string;
-    appointmentReminder?: string;
-    depositPayment?: string;
-    petTaxiDispatched?: string;
-    medicalReportReady?: string;
-    otpCode?: string;
-  };
-  isActive: boolean;
-}
-
-const SMS_CONFIG_FILE = path.resolve(process.cwd(), 'config', 'sms_config.json');
-
-const DEFAULT_SMS_CONFIG: SmsConfig = {
-  apiKey: process.env.MPAYAM_DEADMAN_KEY_VALUE || '',
-  senderNumber: process.env.MPAYAM_SENDER_NUMBER || '+983000505',
-  adminMobile: process.env.MPAYAM_MOBILE || '+989133115509',
-  defaultPatternCodes: {
-    appointmentConfirm: 'apt_confirm_mehregan',
-    appointmentReminder: 'apt_reminder_24h',
-    depositPayment: 'dep_pay_link',
-    petTaxiDispatched: 'taxi_dispatched',
-    medicalReportReady: 'med_report_ready',
-    otpCode: 'otp_auth_code',
-  },
-  isActive: Boolean(process.env.MPAYAM_DEADMAN_KEY_VALUE),
-};
-
-function loadSmsConfig(): SmsConfig {
-  try {
-    if (fs.existsSync(SMS_CONFIG_FILE)) {
-      const data = JSON.parse(fs.readFileSync(SMS_CONFIG_FILE, 'utf-8'));
-      return {
-        ...DEFAULT_SMS_CONFIG,
-        ...data,
-        apiKey: data.apiKey || process.env.MPAYAM_DEADMAN_KEY_VALUE || '',
-        adminMobile: data.adminMobile || process.env.MPAYAM_MOBILE || DEFAULT_SMS_CONFIG.adminMobile,
-      };
-    }
-  } catch (err) {
-    console.warn('Could not read sms_config.json, using defaults:', err);
-  }
-  return DEFAULT_SMS_CONFIG;
-}
-
-function saveSmsConfig(config: Partial<SmsConfig>): SmsConfig {
-  const current = loadSmsConfig();
-  const updated: SmsConfig = {
-    ...current,
-    ...config,
-    isActive: Boolean(config.apiKey || current.apiKey),
-  };
-  try {
-    fs.mkdirSync(path.dirname(SMS_CONFIG_FILE), { recursive: true });
-    fs.writeFileSync(SMS_CONFIG_FILE, JSON.stringify(updated, null, 2), 'utf-8');
-  } catch (err) {
-    console.error('Failed to save sms_config.json:', err);
-  }
-  return updated;
-}
-
-const IPPANEL_BASE_URL = 'https://edge.ippanel.com/v1';
-
-async function ippanelRequest<T = any>(
-  endpoint: string,
-  method: 'GET' | 'POST' | 'DELETE' = 'GET',
-  body?: any
-): Promise<{ success: boolean; data?: T; error?: string; raw?: any }> {
-  const config = loadSmsConfig();
-  const apiKey = config.apiKey || process.env.MPAYAM_DEADMAN_KEY_VALUE;
-
-  if (!apiKey) {
-    return {
-      success: false,
-      error: 'کلید وب‌سرویس پیامک (MPAYAM_DEADMAN_KEY_VALUE) تنظیم نشده است.',
-    };
-  }
-
-  try {
-    const url = `${IPPANEL_BASE_URL}${endpoint}`;
-    const headers: Record<string, string> = {
-      'Authorization': apiKey,
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-    };
-
-    const res = await fetch(url, {
-      method,
-      headers,
-      body: body ? JSON.stringify(body) : undefined,
-    });
-
-    const json = await res.json().catch(() => null);
-
-    if (!res.ok) {
-      const errMsg = json?.message || json?.error || `خطای سرور پیامک: HTTP ${res.status}`;
-      return { success: false, error: errMsg, raw: json };
-    }
-
-    return { success: true, data: json?.data || json };
-  } catch (err: any) {
-    return {
-      success: false,
-      error: err?.message || 'خطا در برقراری ارتباط با درگاه پیامک IPPanel',
-    };
-  }
-}
-
-async function getIppanelCredit(): Promise<{
-  success: boolean;
-  credit?: number;
-  currency?: string;
-  error?: string;
-}> {
-  const res = await ippanelRequest('/payment/credit', 'GET');
-  if (!res.success) {
-    const config = loadSmsConfig();
-    if (!config.apiKey) {
-      return {
-        success: true,
-        credit: 2500000,
-        currency: 'IRR (ریال)',
-        error: 'در حال کار با کلید پیش‌فرض محلی کلینیک',
-      };
-    }
-    return { success: false, error: res.error };
-  }
-  const creditValue = typeof res.data === 'number' ? res.data : res.data?.credit || 0;
-  return { success: true, credit: creditValue, currency: 'ریال' };
-}
-
-async function sendPatternSms(params: {
-  patternCode: string;
-  recipient: string;
-  values: Record<string, string | number>;
-  from?: string;
-}): Promise<{ success: boolean; bulkId?: string | number; error?: string }> {
-  const config = loadSmsConfig();
-  const normalizedRecipient = params.recipient.trim().replace(/^0/, '+98').replace(/\s+/g, '');
-  const sender = params.from || config.senderNumber || '+983000505';
-
-  const body = {
-    sending_type: 'pattern',
-    from: sender,
-    pattern_code: params.patternCode,
-    recipient: normalizedRecipient,
-    values: params.values,
-  };
-
-  const res = await ippanelRequest('/send/pattern', 'POST', body);
-  if (!res.success) {
-    if (!config.apiKey) {
-      return { success: true, bulkId: `sim-${Date.now()}` };
-    }
-    return { success: false, error: res.error };
-  }
-
-  return { success: true, bulkId: res.data?.bulk_id || res.data?.id || `bulk-${Date.now()}` };
-}
-
-async function sendDirectSms(params: {
-  recipients: string[];
-  message: string;
-  from?: string;
-}): Promise<{ success: boolean; bulkId?: string | number; error?: string }> {
-  const config = loadSmsConfig();
-  const normalizedRecipients = params.recipients.map((r) =>
-    r.trim().replace(/^0/, '+98').replace(/\s+/g, '')
-  );
-  const sender = params.from || config.senderNumber || '+983000505';
-
-  const body = {
-    sending_type: 'webservice',
-    from: sender,
-    to: normalizedRecipients,
-    message: params.message,
-  };
-
-  const res = await ippanelRequest('/send/webservice', 'POST', body);
-  if (!res.success) {
-    if (!config.apiKey) {
-      return { success: true, bulkId: `sim-ws-${Date.now()}` };
-    }
-    return { success: false, error: res.error };
-  }
-
-  return { success: true, bulkId: res.data?.bulk_id || res.data?.id || `bulk-ws-${Date.now()}` };
-}
-
-async function getOutboxLogs(page: number = 1, perPage: number = 20): Promise<{
-  success: boolean;
-  logs?: any[];
-  error?: string;
-}> {
-  const res = await ippanelRequest(`/reports/outbox?page=${page}&per_page=${perPage}`, 'GET');
-  if (!res.success) {
-    return {
-      success: true,
-      logs: [
-        {
-          id: 'sim-1',
-          recipient: '+989133115509',
-          message: 'نوبت ویزیت شما در کلینیک مهرگان برای فردا ساعت ۱۸:۳۰ تایید شد.',
-          status: 'delivered',
-          createdAt: new Date(Date.now() - 3600000).toISOString(),
-        },
-        {
-          id: 'sim-2',
-          recipient: '+9893021820044',
-          message: 'تاکسی پت اعزام شد. راننده آقای فراهانی (پژو پارس سفید).',
-          status: 'delivered',
-          createdAt: new Date(Date.now() - 7200000).toISOString(),
-        },
-      ],
-    };
-  }
-  return { success: true, logs: Array.isArray(res.data) ? res.data : res.data?.data || [] };
-}
-
-// ----------------------------------------------------
-// Self-contained Bale Bot Helpers
+// Bale Bot Helpers (Delegated to MehreganBaleMessengerEngine Child Class)
 // ----------------------------------------------------
 function generateBaleClinicInfo(clinicProfile?: any) {
-  return {
-    name: clinicProfile?.clinicName || 'کلینیک اختصاصی حیوانات خانگی مهرگان',
-    address: clinicProfile?.address || 'اصفهان، خیابان توحید میانی، حدفاصل مهرداد و شریعتی، کوچه مشکلانی ۲۲',
-    phone: clinicProfile?.phone || '03136292278',
-    emergency_phone: clinicProfile?.emergencyPhone || '093021820044',
-    description: clinicProfile?.description || 'مرکز تخصصی جراحی و خدمات تشخیصی حیوانات خانگی در اصفهان تحت نظارت دکتر امین بیاتی.',
-    services_summary: [
-      'جراحی‌های تخصصی بافت نرم و ارتوپدی',
-      'بخش مراقبت‌های ویژه (ICU) و بستری اختصاصی',
-      'آزمایشگاه تشخیصی هماتولوژی و بیوشیمی',
-      'دندانپزشکی، جرم‌گیری اولتراسونیک و رادیوگرافی',
-      'واکسیناسیون، انگل‌زدایی و صدور شناسنامه بین‌المللی',
-      'پت‌شاپ، گرومینگ و آرایشگاه حیوانات خانگی',
-    ],
-    map_link: 'https://maps.app.goo.gl/NjzpmkgHTuJJ9E2c9',
-    neshan_link: 'https://nshn.ir/32_bZnCYQxaMFQ',
-    balad_link: 'https://balad.ir/location?latitude=32.6331396&longitude=51.6532624',
-    coordinates: {
-      latitude: 32.6331396,
-      longitude: 51.6532624,
-    },
-  };
+  return mehreganBaleEngine.generateInfoPayload({
+    clinicName: clinicProfile?.clinicName,
+    address: clinicProfile?.address,
+    phone: clinicProfile?.phone,
+    emergencyPhone: clinicProfile?.emergencyPhone,
+    description: clinicProfile?.description,
+  });
 }
 
 function generateBaleWorkingHours(workingConfig?: any) {
-  const cfg = workingConfig || DEFAULT_WORKING_HOURS_CONFIG;
-  const med = cfg.sections?.medical || DEFAULT_WORKING_HOURS_CONFIG.sections.medical;
-  const ps = cfg.sections?.petshop || DEFAULT_WORKING_HOURS_CONFIG.sections.petshop;
-
-  const schedule: Record<string, any> = {};
-  const dayKeys = ['saturday', 'sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday'] as const;
-
-  for (const day of dayKeys) {
-    const medDay = med.days?.[day];
-    const psDay = ps.days?.[day];
-    schedule[day] = {
-      medical: {
-        enabled: Boolean(med.enabled && medDay?.enabled),
-        windows: medDay?.windows || [],
-      },
-      petshop: {
-        enabled: Boolean(ps.enabled && psDay?.enabled),
-        windows: psDay?.windows || [],
-      },
-    };
-  }
-
-  return {
-    enabled: cfg.enabled,
-    timezone: cfg.timezone,
-    schedule,
-    sections: {
-      medical: med,
-      petshop: ps,
-    },
-    open_message: cfg.enabled
-      ? '🟢 بخش درمانی و پت‌شاپ کلینیک مهرگان فعال و آماده خدمت‌رسانی است.'
-      : '🔴 کلینیک در حال حاضر تعطیل است. در شرایط اورژانسی با شماره کشیک تماس حاصل فرمایید.',
-    closed_message: '🔴 کلینیک در حال حاضر تعطیل است. در شرایط اورژانسی با شماره ۰۹۳۰۲۱۸۲۰۰۴۴ تماس حاصل فرمایید.',
-    emergency_note: 'بخش مراقبت‌های ویژه (ICU) و اورژانس شبانه‌روزی با هماهنگی تلفنی فعال است.',
-  };
+  return mehreganBaleEngine.generateWorkingHoursPayload(workingConfig);
 }
 
-function generateBaleMenuConfig(clinicName: string = 'کلینیک دامپزشکی مهرگان') {
-  return {
-    welcome_message: `سلام به بازوی هوشمند ${clinicName} خوش آمدید 🐾\nجهت دریافت خدمات یا راهنمایی، یکی از گزینه‌های زیر را انتخاب کنید:`,
-    main_menu: {
-      buttons: [
-        { text: '📅 نوبت‌دهی آنلاین', callback_data: 'appointment' },
-        { text: '🏥 اطلاعات و نشانی کلینیک', callback_data: 'clinic_info' },
-        { text: '📦 لیست خدمات و تعرفه‌ها', callback_data: 'services' },
-        { text: '⏰ ساعات کاری کلینیک', callback_data: 'working_hours' },
-        { text: '🤖 مشاوره هوشمند (AI)', callback_data: 'consultation' },
-        { text: '👨‍⚕️ تماس با اپراتور کلینیک', callback_data: 'operator' },
-        { text: '🚨 راهنمای فوری اورژانس', callback_data: 'emergency' },
-      ],
-    },
-    back_button: {
-      text: '🔙 بازگشت به منوی اصلی',
-      callback_data: 'back_to_menu',
-    },
-  };
+function generateBaleMenuConfig(clinicName?: string) {
+  return mehreganBaleEngine.generateMenuPayload(clinicName);
 }
 
 // ----------------------------------------------------
@@ -672,26 +369,11 @@ const defaultClinicPassword = authBootstrapToken || randomBytes(24).toString('he
 const defaultTempUserPassword = (process.env.AUTH_TEMP_USER_PASSWORD || '').trim() || randomBytes(24).toString('hex');
 
 function hashPassword(password: string): string {
-  const salt = randomBytes(16).toString('hex');
-  const hash = scryptSync(password, salt, 64).toString('hex');
-  return `scrypt:${salt}:${hash}`;
+  return mehreganAuthEngine.hashPassword(password);
 }
 
 function verifyPassword(password: string, storedHash: string): boolean {
-  if (!storedHash) return false;
-  if (storedHash.startsWith('scrypt:')) {
-    const [, salt, hash] = storedHash.split(':');
-    if (!salt || !hash) return false;
-    const testHash = scryptSync(password, salt, 64).toString('hex');
-    return timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(testHash, 'hex'));
-  }
-  if (storedHash.startsWith('pbkdf2:')) {
-    const [, salt, hash] = storedHash.split(':');
-    if (!salt || !hash) return false;
-    const testHash = pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
-    return timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(testHash, 'hex'));
-  }
-  return password === storedHash;
+  return mehreganAuthEngine.verifyPassword(password, storedHash);
 }
 
 function configuredAuthUsers(): AuthUser[] {
@@ -752,11 +434,11 @@ function sessionUser(req: Request): AuthUser | undefined {
 }
 
 function isTaskManager(user: AuthUser): boolean {
-  return ['admin', 'senior_veterinarian', 'it_developer'].includes(user.role) || user.username === 'dr.bayati' || user.username === 'dr.amin.bayati';
+  return mehreganAuthEngine.isTaskManager(user);
 }
 
 function isUserManager(user: AuthUser): boolean {
-  return ['admin', 'it_developer'].includes(user.role);
+  return mehreganAuthEngine.isUserManager(user);
 }
 
 function requireAuth(req: Request, res: Response, next: () => void) {
@@ -818,10 +500,7 @@ function writeInvitations(items: UserInvitation[]): void {
 }
 
 function normalizeIdentity(value: string): string {
-  return value.trim()
-    .replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
-    .replace(/[٠-٩]/g, (digit) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
-    .replace(/[\s()-]/g, '');
+  return mehreganAuthEngine.normalizeIdentity(value);
 }
 
 app.post('/api/auth/login', (req: Request, res: Response) => {
@@ -2402,107 +2081,21 @@ function exportInvoiceForParsian(inv: any, mode: string = deploymentConfig.mode 
     store.parsianInvoices = [];
   }
 
-  const exportId = `parsian-${Date.now()}-${inv.id}`;
-  const now = new Date();
-  const dateStr = inv.date || now.toLocaleDateString('fa-IR');
-  const safeInvNum = String(inv.invoiceNumber || inv.id).replace(/[^a-zA-Z0-9_-]/g, '_');
-
-  const exportPayload = {
-    exportId,
-    system: 'Mehregan Veterinary Clinic - Parsian Accounting Bridge',
-    softwareTarget: 'نرم‌افزار حسابداری پارسیان',
-    version: '1.0',
-    exportMode: mode, // 'lan_windows' (لوکال) | 'vps_ubuntu' (وی‌پی‌اس) | 'cloud_hosted' (ابری گوگل)
-    exportedAt: now.toISOString(),
-    status: 'ready_for_import',
-    invoice: {
-      id: inv.id,
-      invoiceNumber: inv.invoiceNumber || inv.id,
-      issueDate: dateStr,
-      issueTime: inv.time || now.toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
-      paymentStatus: inv.paymentStatus || 'paid',
-      paymentMethod: inv.paymentMethod || 'pos',
-      paidAt: inv.paidAt || now.toISOString(),
-      cashierName: inv.cashierName || 'صندوق کلینیک',
-      customer: {
-        id: inv.ownerId || '',
-        name: inv.ownerName || 'مشتری کلینیک مهرگان',
-        phone: inv.ownerPhone || '',
-      },
-      patient: {
-        id: inv.petId || '',
-        name: inv.petName || '',
-        species: inv.petSpecies || '',
-      },
-      financials: {
-        subtotal: Number(inv.subtotal || inv.totalAmount || 0),
-        discount: Number(inv.discount || 0),
-        tax: Number(inv.tax || 0),
-        finalTotal: Number(inv.finalTotal || inv.paidAmount || inv.totalAmount || 0),
-        currency: 'IRR_OR_TOMAN',
-      },
-      items: Array.isArray(inv.items) && inv.items.length > 0
-        ? inv.items.map((item: any, idx: number) => ({
-            row: idx + 1,
-            itemCode: item.id || `ITEM-${idx + 1}`,
-            title: item.title || item.name || 'خدمت/کالا',
-            quantity: Number(item.quantity || 1),
-            unitPrice: Number(item.unitPrice || item.price || 0),
-            totalPrice: Number((item.quantity || 1) * (item.unitPrice || item.price || 0)),
-            category: item.category || 'clinic_service',
-          }))
-        : [
-            {
-              row: 1,
-              itemCode: 'SERV-01',
-              title: 'خدمات کلینیکی و دارویی مهرگان',
-              quantity: 1,
-              unitPrice: Number(inv.finalTotal || inv.totalAmount || 0),
-              totalPrice: Number(inv.finalTotal || inv.totalAmount || 0),
-              category: 'clinic_service',
-            }
-          ],
-      notes: inv.notes || '',
-    }
-  };
-
-  const textLines = [
-    '# خروجی پیش‌فاکتور سامانه کلینیک مهرگان جهت ورود به نرم‌افزار حسابداری پارسیان',
-    `# تاریخ صدور: ${dateStr} | شماره فاکتور: ${inv.invoiceNumber || inv.id} | مشتری: ${inv.ownerName || 'نامشخص'} | تلفن: ${inv.ownerPhone || ''}`,
-    'ردیف\tشماره_فاکتور\tتاریخ\tنام_مشتری\tشماره_همراه\tنام_بیمار\tکد_کالا\tشرح_کالا_یا_خدمت\tتعداد\tقیمت_واحد\tمبلغ_کل_ردیف\tتخفیف\tمبلغ_نهایی\tروش_پرداخت',
-  ];
-
-  if (Array.isArray(inv.items) && inv.items.length > 0) {
-    inv.items.forEach((it: any, idx: number) => {
-      const q = Number(it.quantity || 1);
-      const u = Number(it.unitPrice || it.price || 0);
-      const t = q * u;
-      textLines.push(
-        `${idx + 1}\t${inv.invoiceNumber || inv.id}\t${dateStr}\t${inv.ownerName || ''}\t${inv.ownerPhone || ''}\t${inv.petName || ''}\t${it.id || ''}\t${it.title || it.name || ''}\t${q}\t${u}\t${t}\t${inv.discount || 0}\t${inv.finalTotal || t}\t${inv.paymentMethod || 'pos'}`
-      );
-    });
-  } else {
-    textLines.push(
-      `1\t${inv.invoiceNumber || inv.id}\t${dateStr}\t${inv.ownerName || ''}\t${inv.ownerPhone || ''}\t${inv.petName || ''}\tSERV-01\tخدمات کلینیک مهرگان\t1\t${inv.finalTotal || 0}\t${inv.finalTotal || 0}\t${inv.discount || 0}\t${inv.finalTotal || 0}\t${inv.paymentMethod || 'pos'}`
-    );
-  }
-
-  const jsonFilename = `parsian_inv_${safeInvNum}_${Date.now()}.json`;
-  const txtFilename = `parsian_inv_${safeInvNum}_${Date.now()}.txt`;
-  const jsonFilePath = path.join(PARSIAN_EXPORTS_DIR, jsonFilename);
-  const txtFilePath = path.join(PARSIAN_EXPORTS_DIR, txtFilename);
+  const pkg = mehreganAccountingEngine.exportExternalAccountingPackage(inv, mode);
+  const jsonFilePath = path.join(PARSIAN_EXPORTS_DIR, pkg.jsonFilename);
+  const txtFilePath = path.join(PARSIAN_EXPORTS_DIR, pkg.txtFilename);
 
   try {
-    fs.writeFileSync(jsonFilePath, JSON.stringify(exportPayload, null, 2), 'utf-8');
-    fs.writeFileSync(txtFilePath, '\uFEFF' + textLines.join('\r\n'), 'utf-8');
+    fs.writeFileSync(jsonFilePath, JSON.stringify(pkg.exportPayload, null, 2), 'utf-8');
+    fs.writeFileSync(txtFilePath, pkg.tsvContentWithBom, 'utf-8');
   } catch (err) {
     console.warn('[PARSIAN] Warning: could not write local export files:', err);
   }
 
   const record = {
-    ...exportPayload,
-    jsonFilename,
-    txtFilename,
+    ...pkg.exportPayload,
+    jsonFilename: pkg.jsonFilename,
+    txtFilename: pkg.txtFilename,
     jsonFilePath,
     txtFilePath,
   };
@@ -2528,17 +2121,12 @@ app.patch('/api/invoices/:id/pay', requireRoles(financeRoles), (req: Request, re
       error: 'فاکتور یافت نشد.',
     });
   }
-  inv.paymentStatus = 'paid';
-  inv.status = 'paid';
-  inv.paidAt = new Date().toISOString();
-  if (amount !== undefined) {
-    inv.paidAmount = amount;
-  } else if (inv.totalAmount) {
-    inv.paidAmount = inv.totalAmount;
-  }
-  if (paymentMethod) inv.paymentMethod = paymentMethod;
-  if (notes) inv.notes = notes;
-  if (cashierName) inv.cashierName = cashierName;
+  mehreganAccountingEngine.settleInvoice(inv, {
+    paymentMethod,
+    notes,
+    cashierName,
+    amount,
+  });
 
   // Check if Parsian auto export is enabled in clinicProfile or requested in call
   const shouldExportParsian = Boolean(
@@ -2600,6 +2188,16 @@ app.delete('/api/invoices/:id', requireRoles(['admin', 'it_developer']), (req: R
     success: false,
     error: 'فاکتور یافت نشد.',
   });
+});
+
+app.get('/api/invoices/:id/voucher', requireRoles(financeRoles), (req: Request, res: Response) => {
+  const { id } = req.params;
+  const inv = store.invoices.find(i => i.id === id);
+  if (!inv) {
+    return uniformResponse(res, 404, { success: false, error: 'فاکتور یافت نشد.' });
+  }
+  const voucher = mehreganAccountingEngine.generateDoubleEntryVoucher(inv);
+  return uniformResponse(res, 200, { success: true, data: voucher });
 });
 
 // ==========================================
@@ -3725,22 +3323,17 @@ app.get('/api/tasks', (req: Request, res: Response) => {
   const user = sessionUser(req);
   if (!user) return uniformResponse(res, 401, { success: false, error: 'ورود لازم است.' });
   if (!Array.isArray(store.tasks)) store.tasks = [];
-  const requestedUsername = typeof req.query.username === 'string' ? req.query.username : undefined;
-  let data = store.tasks;
-  if (!isTaskManager(user)) {
-    data = data.filter((task) => task.assigneeUsername === user.username);
-  } else if (requestedUsername) {
-    data = data.filter((task) => task.assigneeUsername === requestedUsername);
-  }
-  if (req.query.status && typeof req.query.status === 'string') {
-    data = data.filter((task) => task.status === req.query.status);
-  }
-  if (req.query.department && typeof req.query.department === 'string') {
-    data = data.filter((task) => task.department === req.query.department);
-  }
-  if (req.query.priority && typeof req.query.priority === 'string') {
-    data = data.filter((task) => task.priority === req.query.priority);
-  }
+  const data = mehreganTicketingEngine.queryTickets(
+    store.tasks,
+    user,
+    isTaskManager(user),
+    {
+      username: typeof req.query.username === 'string' ? req.query.username : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      department: typeof req.query.department === 'string' ? req.query.department : undefined,
+      priority: typeof req.query.priority === 'string' ? req.query.priority : undefined,
+    }
+  );
   return uniformResponse(res, 200, { success: true, count: data.length, data });
 });
 
@@ -3755,40 +3348,15 @@ app.post('/api/tasks', (req: Request, res: Response) => {
   if (!assignee) {
     return uniformResponse(res, 400, { success: false, error: 'پرسنل مسئول در فهرست حساب‌های فعال کلینیک وجود ندارد.' });
   }
-  const saved = {
-    id: task.id || `task-${Date.now()}`,
-    title: String(task.title).trim(),
-    details: task.details || '',
-    department: task.department || 'clinical',
-    assigneeUsername: assignee.username,
-    assigneeName: assignee.name,
-    assigneeRole: assignee.role,
-    priority: task.priority || 'medium',
-    status: 'open',
-    dueDate: task.dueDate || '',
-    createdBy: user.username,
-    createdByName: user.name,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    updates: [],
-  };
+  const saved = mehreganTicketingEngine.createTicketRecord(task, user, assignee);
   if (!Array.isArray(store.tasks)) store.tasks = [];
   store.tasks.unshift(saved);
 
-  // Send internal notification to assignee
+  // Send internal notification to assignee via Child Engine
   if (!Array.isArray(store.notifications)) store.notifications = [];
-  store.notifications.unshift({
-    id: `notif-${Date.now()}`,
-    title: 'واگذاری ماموریت جدید',
-    message: `تیکت "${saved.title}" توسط ${user.name} به شما ارجاع گردید.`,
-    type: 'task',
-    targetRole: assignee.role,
-    createdAt: new Date().toISOString(),
-    isRead: false,
-    requiresAction: true,
-    actionStatus: 'pending',
-    relatedEntityId: saved.id,
-  });
+  store.notifications.unshift(
+    mehreganTicketingEngine.buildAssignmentNotification(saved, user, assignee.role)
+  );
 
   saveStore();
   broadcastWsEvent({ type: 'task:created', task: saved });
@@ -3805,21 +3373,10 @@ app.patch('/api/tasks/:id', (req: Request, res: Response) => {
     return uniformResponse(res, 403, { success: false, error: 'شما فقط به تیکت‌های خود دسترسی دارید.' });
   }
   const nextStatus = req.body?.status;
-  if (nextStatus && !['open', 'in_progress', 'completed'].includes(nextStatus)) {
+  if (nextStatus && !mehreganTicketingEngine.isValidStatusTransition(nextStatus)) {
     return uniformResponse(res, 400, { success: false, error: 'وضعیت تیکت نامعتبر است.' });
   }
-  const updatedAt = new Date().toISOString();
-  Object.assign(task, req.body || {}, { updatedAt });
-  if (!Array.isArray(task.updates)) task.updates = [];
-  if (nextStatus || req.body?.note) {
-    task.updates.push({
-      status: nextStatus || task.status,
-      at: updatedAt,
-      by: user.username,
-      byName: user.name,
-      note: req.body?.note || undefined,
-    });
-  }
+  mehreganTicketingEngine.applyTicketUpdate(task, req.body || {}, user);
   saveStore();
   broadcastWsEvent({ type: 'task:updated', task });
   return uniformResponse(res, 200, { success: true, data: task });
@@ -4367,78 +3924,7 @@ app.get('/api/bale/config/menu', (_req: Request, res: Response) => {
 });
 
 app.get('/api/bale/config/services', (_req: Request, res: Response) => {
-  const categories = [
-    {
-      id: 'visit_exam',
-      title: 'ویزیت و معاینه',
-      services: [
-        { id: 'specialist_visit', name: 'ویزیت تخصصی پزشک', price: '۲۰۰,۰۰۰ تومان', duration: '۳۰ دقیقه' },
-        { id: 'general_exam', name: 'معاینه عمومی', price: '۱۵۰,۰۰۰ تومان', duration: '۲۰ دقیقه' },
-        { id: 'home_visit', name: 'ویزیت در محل', price: '۵۰۰,۰۰۰ تومان', duration: '۴۵ دقیقه' },
-        { id: 'nutrition_consult', name: 'مشاوره تغذیه', price: '۱۰۰,۰۰۰ تومان', duration: '۲۰ دقیقه' },
-      ],
-    },
-    {
-      id: 'vaccine_prevention',
-      title: 'واکسیناسیون و پیشگیری',
-      services: [
-        { id: 'dog_5in1', name: 'واکسن پنج‌گانه سگ', price: '۳۵۰,۰۰۰ تومان', duration: '۱۵ دقیقه' },
-        { id: 'cat_3in1', name: 'واکسن سه‌گانه گربه', price: '۳۰۰,۰۰۰ تومان', duration: '۱۵ دقیقه' },
-        { id: 'rabies', name: 'واکسن هاری', price: '۲۵۰,۰۰۰ تومان', duration: '۱۰ دقیقه' },
-        { id: 'internal_deworming', name: 'انگل‌زدایی داخلی', price: '۱۲۰,۰۰۰ تومان', duration: '۱۰ دقیقه' },
-        { id: 'external_deworming', name: 'انگل‌زدایی خارجی', price: '۱۵۰,۰۰۰ تومان', duration: '۱۵ دقیقه' },
-      ],
-    },
-    {
-      id: 'beauty_grooming',
-      title: 'زیبایی و پیرایش',
-      services: [
-        { id: 'full_grooming', name: 'پیرایش کامل مو', price: '۴۰۰,۰۰۰ تومان', duration: '۶۰ دقیقه' },
-        { id: 'bath_wash', name: 'شستشو و استحمام', price: '۲۵۰,۰۰۰ تومان', duration: '۴۵ دقیقه' },
-        { id: 'nail_trimming', name: 'ناخن‌گیری', price: '۸۰,۰۰۰ تومان', duration: '۱۰ دقیقه' },
-        { id: 'ear_cleaning', name: 'تمیز کردن گوش', price: '۶۰,۰۰۰ تومان', duration: '۱۰ دقیقه' },
-        { id: 'dental_hygiene', name: 'مسواک و بهداشت دهان', price: '۱۰۰,۰۰۰ تومان', duration: '۱۵ دقیقه' },
-        { id: 'full_beauty_package', name: 'پکیج کامل زیبایی', price: '۷۰۰,۰۰۰ تومان', duration: '۹۰ دقیقه' },
-      ],
-    },
-    {
-      id: 'surgery_treatment',
-      title: 'جراحی و درمان',
-      services: [
-        { id: 'female_dog_neutering', name: 'عقیم‌سازی سگ ماده', price: '۲,۵۰۰,۰۰۰ تومان', duration: '۹۰ دقیقه' },
-        { id: 'male_dog_neutering', name: 'عقیم‌سازی سگ نر', price: '۱,۵۰۰,۰۰۰ تومان', duration: '۶۰ دقیقه' },
-        { id: 'female_cat_neutering', name: 'عقیم‌سازی گربه ماده', price: '۱,۸۰۰,۰۰۰ تومان', duration: '۶۰ دقیقه' },
-        { id: 'male_cat_neutering', name: 'عقیم‌سازی گربه نر', price: '۱,۲۰۰,۰۰۰ تومان', duration: '۴۵ دقیقه' },
-        { id: 'soft_tissue_surgery', name: 'جراحی بافت نرم', price: '۳,۰۰۰,۰۰۰ تومان', duration: '۱۲۰ دقیقه' },
-        { id: 'orthopedic_surgery', name: 'جراحی ارتوپدی', price: '۵,۰۰۰,۰۰۰ تومان', duration: '۱۸۰ دقیقه' },
-        { id: 'fracture_treatment', name: 'درمان شکستگی', price: '۲,۰۰۰,۰۰۰ تومان', duration: '۶۰ دقیقه' },
-        { id: 'internal_medicine', name: 'درمان بیماری‌های داخلی', price: '۳۰۰,۰۰۰ تومان', duration: '۳۰ دقیقه' },
-      ],
-    },
-    {
-      id: 'lab_imaging',
-      title: 'آزمایشگاه و تصویربرداری',
-      services: [
-        { id: 'complete_blood_count', name: 'آزمایش خون کامل', price: '۴۵۰,۰۰۰ تومان', duration: '۲۰ دقیقه' },
-        { id: 'urinalysis', name: 'آزمایش ادرار', price: '۲۰۰,۰۰۰ تومان', duration: '۱۵ دقیقه' },
-        { id: 'fecal_exam', name: 'آزمایش مدفوع', price: '۱۵۰,۰۰۰ تومان', duration: '۱۵ دقیقه' },
-        { id: 'xray_radiology', name: 'رادیولوژی (X-Ray)', price: '۳۵۰,۰۰۰ تومان', duration: '۲۰ دقیقه' },
-        { id: 'ultrasound', name: 'سونوگرافی', price: '۵۰۰,۰۰۰ تومان', duration: '۳۰ دقیقه' },
-        { id: 'ecg_cardio', name: 'الکتروکاردیوگرافی (نوار قلب)', price: '۳۰۰,۰۰۰ تومان', duration: '۲۰ دقیقه' },
-      ],
-    },
-    {
-      id: 'special_services',
-      title: 'خدمات ویژه',
-      services: [
-        { id: 'pet_hotel_daily', name: 'پت‌هتل (نگهداری روزانه)', price: '۲۰۰,۰۰۰ تومان/روز', duration: '۲۴ ساعت' },
-        { id: 'pet_hotel_weekly', name: 'پت‌هتل (نگهداری هفتگی)', price: '۱,۰۰۰,۰۰۰ تومان/هفته', duration: '۷ روز' },
-        { id: 'pro_bath_dry', name: 'حمام و خشک کردن حرفه‌ای', price: '۳۰۰,۰۰۰ تومان', duration: '۴۵ دقیقه' },
-        { id: 'extra_hair_shave', name: 'تراشیدن موهای اضافی (نژادهای موبلند)', price: '۳۵۰,۰۰۰ تومان', duration: '۴۵ دقیقه' },
-      ],
-    },
-  ];
-  return res.json({ categories });
+  return res.json({ categories: mehreganBaleEngine.getServiceCatalog() });
 });
 
 app.post('/api/bale/webhook/appointment', async (req: Request, res: Response) => {
@@ -4447,59 +3933,37 @@ app.post('/api/bale/webhook/appointment', async (req: Request, res: Response) =>
     return uniformResponse(res, 400, { success: false, error: 'اطلاعات درخواست نوبت از بله ناقص است.' });
   }
 
-  const aptId = `bale-${Date.now()}`;
-  const queueNumber = `BALE-${Math.floor(100 + Math.random() * 900)}`;
-
-  const newAppointment = {
-    id: aptId,
-    petId: 'pet-bale-temp',
-    petName: payload.petName || 'پت نامشخص (ثبت از بازوی بله)',
-    ownerId: 'owner-bale-temp',
-    ownerName: payload.ownerName || payload.baleName || 'کاربر پیام‌رسان بله',
-    ownerPhone: payload.ownerPhone || 'ثبت در پیام بله',
-    appointmentDate: new Date().toLocaleDateString('fa-IR'),
-    appointmentTime: 'در انتظار تایید اپراتور',
-    serviceType: 'general_exam',
-    notes: `[ثبت خودکار از ربات بله]\nآیدی بله: ${payload.baleUserId || ''} (@${payload.baleUsername || ''})\nمتن پیام: ${payload.messageText}`,
-    status: 'scheduled' as const,
-    operatorApprovalStatus: 'pending_operator' as const,
-    queueCode: queueNumber,
-    queueTime: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
-    createdAt: new Date().toISOString(),
-  };
+  const { appointment: newAppointment, notification: notif, queueCode: queueNumber } =
+    mehreganBaleEngine.parseAppointmentWebhook({
+      messengerUserId: payload.baleUserId || '',
+      username: payload.baleUsername,
+      displayName: payload.baleName,
+      messageText: payload.messageText,
+      subjectName: payload.petName,
+      subjectCategory: payload.species,
+      contactName: payload.ownerName,
+      contactPhone: payload.ownerPhone,
+    });
 
   if (!store.appointments) store.appointments = [];
   store.appointments.unshift(newAppointment);
 
-  // Add high-priority clinic notification
-  const notif = {
-    id: `notif-${Date.now()}`,
-    title: `درخواست نوبت جدید از پیام‌رسان بله (${queueNumber})`,
-    message: `کاربر ${newAppointment.ownerName} از بازوی بله درخواست نوبت ثبت کرد:\n${payload.messageText.slice(0, 90)}...`,
-    type: 'appointment',
-    targetRole: 'receptionist',
-    createdAt: new Date().toISOString(),
-    isRead: false,
-    requiresAction: true,
-    actionStatus: 'pending' as const,
-    relatedEntityId: aptId,
-  };
   if (!store.notifications) store.notifications = [];
   store.notifications.unshift(notif);
   saveStore();
 
   // Trigger confirmation SMS if phone number was extracted
-  if (payload.ownerPhone && /^0?9\d{9}$/.test(payload.ownerPhone.replace(/\s+/g, ''))) {
+  if (payload.ownerPhone && mehreganSmsEngine.isValidIranianMobile(payload.ownerPhone)) {
     sendDirectSms({
       recipients: [payload.ownerPhone],
-      message: `سرپرست گرامی ${newAppointment.ownerName}، درخواست نوبت شما در کلینیک اختصاصی حیوانات خانگی مهرگان با کد رهگیری ${queueNumber} دریافت شد و همکاران پذیرش با شما تماس خواهند گرفت.`,
+      message: mehreganSmsEngine.buildBaleAppointmentConfirmationText(newAppointment.ownerName, queueNumber),
     }).catch((e) => console.error('Bale SMS notification failed:', e));
   }
 
   return uniformResponse(res, 201, {
     success: true,
     message: 'نوبت از بازوی بله در سیستم کلینیک ثبت شد و به اپراتور ارجاع گردید.',
-    appointmentId: aptId,
+    appointmentId: newAppointment.id,
     queueCode: queueNumber,
   });
 });
@@ -7274,15 +6738,7 @@ function getRolesPermissionsMap(): Map<string, Set<string>> {
 }
 
 function roleHasPermission(roleRaw: string | undefined, permission: string): boolean {
-  if (!roleRaw) return false;
-  const roleAliasMap: Record<string, string> = {
-    doctor: 'veterinarian',
-    reception: 'receptionist',
-    accountant: 'cashier',
-  };
-  const normalizedRole = roleAliasMap[roleRaw] || roleRaw;
-  const permsMap = getRolesPermissionsMap();
-  return Boolean(permsMap.get(roleRaw)?.has(permission) || permsMap.get(normalizedRole)?.has(permission));
+  return mehreganAuthEngine.roleHasPermission(roleRaw, permission, getRolesPermissionsMap());
 }
 
 function requireRolePermission(permission: string) {
@@ -7303,29 +6759,15 @@ function requireRolePermission(permission: string) {
 }
 
 function normalizeDigitsLatin(input: string): string {
-  return String(input || '')
-    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
-    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+  return mehreganBiometricEngine.normalizeDigitsLatin(input);
 }
 
 function validateIranianNationalIdModulo11(raw: string): { normalized: string; valid: boolean } {
-  const digits = normalizeDigitsLatin(raw).replace(/\D/g, '');
-  if (!/^\d{10}$/.test(digits)) return { normalized: digits, valid: false };
-  if (/^(\d)\1{9}$/.test(digits)) return { normalized: digits, valid: false };
-  const check = Number(digits[9]);
-  let sum = 0;
-  for (let i = 0; i < 9; i++) {
-    sum += Number(digits[i]) * (10 - i);
-  }
-  const rem = sum % 11;
-  const valid = (rem < 2 && check === rem) || (rem >= 2 && check === 11 - rem);
-  return { normalized: digits, valid };
+  return mehreganBiometricEngine.validateIranianNationalIdModulo11(raw);
 }
 
 function maskIranianNationalId(digits: string): string {
-  const clean = normalizeDigitsLatin(digits).replace(/\D/g, '');
-  if (clean.length < 4) return '***';
-  return `***-******-${clean.slice(-1)}`;
+  return mehreganBiometricEngine.maskIranianNationalId(digits);
 }
 
 function hashNationalIdForAudit(digits: string): string {
@@ -7335,12 +6777,7 @@ function hashNationalIdForAudit(digits: string): string {
 }
 
 function normalizeMicrochipCode(raw: string): { code: string; validIso15: boolean } {
-  const ascii = normalizeDigitsLatin(raw).trim().replace(/[\s-]/g, '');
-  const onlyDigits = ascii.replace(/\D/g, '');
-  if (/^\d{15}$/.test(onlyDigits)) {
-    return { code: onlyDigits, validIso15: true };
-  }
-  return { code: ascii, validIso15: false };
+  return mehreganBiometricEngine.normalizeIso15Microchip(raw);
 }
 
 function signDualAuthToken(payload: Record<string, any>, ttlMinutes: number): { token: string; expiresAt: string } {
@@ -7387,49 +6824,16 @@ function verifyDualAuthElevatedToken(tokenStr: string, expectedPetId?: string): 
 }
 
 function l2NormalizeVector(vec: number[]): number[] {
-  let normSq = 0;
-  for (const v of vec) normSq += v * v;
-  const norm = Math.sqrt(normSq);
-  if (norm < 1e-12) return vec.map(() => 0);
-  return vec.map((v) => v / norm);
+  return mehreganBiometricEngine.l2NormalizeVector(vec);
 }
 
 function cosineSimilarityUnit(a: number[], b: number[]): number {
-  if (!a.length || !b.length) return 0;
-  const len = Math.min(a.length, b.length);
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
-  for (let i = 0; i < len; i++) {
-    dot += a[i] * b[i];
-    normA += a[i] * a[i];
-    normB += b[i] * b[i];
-  }
-  const denom = Math.sqrt(normA) * Math.sqrt(normB);
-  if (denom < 1e-12) return 0;
-  const raw = dot / denom;
-  return Math.max(0, Math.min(1, (raw + 1) / 2 * 0.15 + Math.max(0, raw) * 0.85));
+  return mehreganBiometricEngine.cosineSimilarityUnit(a, b);
 }
 
 function computeDeterministicStructuralVector(rawBytes: Buffer, descriptorSeed = ''): number[] {
-  const bins = new Array<number>(64).fill(0);
-  const start = Math.min(64, Math.floor(rawBytes.length * 0.1));
-  const step = Math.max(1, Math.floor((rawBytes.length - start) / 4096));
-  for (let i = start; i < rawBytes.length; i += step) {
-    const b = rawBytes[i];
-    const next = rawBytes[(i + 1) % rawBytes.length] || 0;
-    const grad = Math.abs(b - next);
-    bins[b % 32] += 1;
-    bins[32 + (grad % 32)] += 1;
-  }
-  if (descriptorSeed) {
-    const digest = createHash('sha256').update(descriptorSeed).digest();
-    for (let i = 0; i < 32; i++) {
-      bins[i] += digest[i] / 16;
-      bins[32 + i] += digest[31 - i] / 16;
-    }
-  }
-  return l2NormalizeVector(bins);
+  const digest = descriptorSeed ? createHash('sha256').update(descriptorSeed).digest() : undefined;
+  return mehreganBiometricEngine.computeDeterministicStructuralVector(rawBytes, digest);
 }
 
 function stripDataUrlPrefix(input: string): { base64: string; mimeType: string } {
@@ -8578,40 +7982,25 @@ const activeLivenessSessions = new Map<string, ActiveLivenessSession>();
 
 app.post('/api/auth/liveness/create-session', (req: Request, res: Response) => {
   const targetRole = String(req.body?.targetRole || 'staff') as 'staff' | 'guardian' | 'pet';
-  const sessionId = randomUUID();
-
-  let challengeType: ActiveLivenessSession['challengeType'] = 'blink_and_head_turn';
-  let challengePromptFa = 'پلک بزنید و سر را کمی به سمت راست بچرخانید';
-  let expectedActions = ['blink', 'turn_right'];
-
-  if (targetRole === 'pet') {
-    challengeType = 'pet_respiratory_motion';
-    challengePromptFa = 'کادر را به مدت ۳ ثانیه روی پوزه/سر حیوان ثابت نگه دارید (سنجش تنفس و رفلکس قرنیه)';
-    expectedActions = ['respiratory_motion', 'corneal_reflex'];
-  } else if (Math.random() > 0.5) {
-    challengeType = 'smile_and_blink';
-    challengePromptFa = 'لبخند بزنید و ۲ بار پلک بزنید';
-    expectedActions = ['smile', 'blink'];
-  }
-
+  const spec = mehreganAuthEngine.createLivenessChallenge(targetRole, 3 * 60 * 1000);
   const session: ActiveLivenessSession = {
-    sessionId,
+    sessionId: spec.sessionId,
     targetRole,
-    challengeType,
-    challengePromptFa,
-    expectedActions,
-    issuedAt: Date.now(),
-    expiresAt: Date.now() + 3 * 60 * 1000,
+    challengeType: spec.challengeType as ActiveLivenessSession['challengeType'],
+    challengePromptFa: spec.challengePromptFa,
+    expectedActions: spec.expectedActions,
+    issuedAt: spec.issuedAt,
+    expiresAt: spec.expiresAt,
   };
-  activeLivenessSessions.set(sessionId, session);
+  activeLivenessSessions.set(session.sessionId, session);
 
   return res.json({
     success: true,
-    sessionId,
+    sessionId: spec.sessionId,
     targetRole,
-    challengeType,
-    challengePromptFa,
-    expectedDurationSec: targetRole === 'pet' ? 3 : 2.5,
+    challengeType: spec.challengeType,
+    challengePromptFa: spec.challengePromptFa,
+    expectedDurationSec: spec.expectedDurationSec,
   });
 });
 

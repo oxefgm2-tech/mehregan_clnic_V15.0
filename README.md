@@ -5,6 +5,9 @@
 > **قاعده تفکیک و ایمنی:** این مخزن مستقیماً روی سرور تولید رونویسی نمی‌شود. تمامی قابلیت‌های تأییدشده به صورت بسته‌های وصله ماژولار و مستقل زیر پوشه `patches/` قرار دارند.
 
 ## مستندات اصلی و حقیقت فنی
+- [طرح فنی دقیق و مهندسی معماری جامع سامانه (الگوی مادر/فرزند + دلفی VCL)](./docs/SYSTEM_ARCHITECTURE_AND_ENGINEERING_BLUEPRINT.md)
+- [کتابخانه مشترک بین‌پروژه‌ای مادر و فرزند (`src/core/mother/` و `src/core/mehregan/`)](./src/core/mother/index.ts)
+- [فرانت‌اند ویندوزی دلفی VCL (`delphi_vcl_client/`)](./delphi_vcl_client/README_DELPHI.md)
 - [گزارش حقیقت‌سنجی و وضعیت واقعی مؤلفه‌ها (REPORT.md)](./REPORT.md)
 - [برنامه انتقال وصله‌های ماژولار (patches/TRANSFER-PATCH-PLAN.md)](./patches/TRANSFER-PATCH-PLAN.md)
 - [راهنمای جامع استقرار سرور لینوکس (DEPLOY_LINUX.md)](./DEPLOY_LINUX.md)
