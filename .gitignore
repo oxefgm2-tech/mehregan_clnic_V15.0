@@ -1,0 +1,56 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+data/migration/
+
+# Local credentials and live clinic data
+uu.txt
+.env
+.env.*
+!.env.example
+config/auth_users.json
+config/auth_invitations.json
+config/clinic_store.json
+config/backups/
+config/migration/
+/data/
+db/*.sql
+___db__bbackup.sql
+
+# Local build/deployment artifacts
+dist/
+*.tar.gz
+*.zip
+
+# Accidental nested checkout kept outside the active repository history
+/mehreganClinic-Version5New/
+
+# Python cache artifacts
+__pycache__/
+*.py[cod]
+*.pyc
+
+# AI Studio runtime sync ignores
+.aistudio/
+assets/.aistudio/
+bun.lock
+
+# === Backups created during repairs (2026-10-18) ===
+*.bak
+*.before-*.bak
+src/App.tsx.bak
+src/components/tabs/DashboardTab.tsx.before-filter-fix.bak
+src/services/apiClient.ts.before-logout-fix.bak
+
+# === Local scripts (not part of the project) ===
+_check_api.ps1
+_install_service.ps1
+_start_and_check.ps1
+run-server.cmd
+_nobiwatch_investigation.json
+_nobiwatch_fixplan.json

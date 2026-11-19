@@ -1,0 +1,121 @@
+{
+  "timestamp": "2026-11-11T06:32:26.612Z",
+  "allPassed": true,
+  "suites": [
+    {
+      "name": "P0_SECURE_LOGOUT",
+      "passed": true,
+      "details": "خروج امن تأیید شد: پاک‌سازی توکن‌ها + قطع سوکت + جایگزینی تاریخچه + گارد پاپ‌استیت دکمه Back.",
+      "metrics": {
+        "hasTokenClear": true,
+        "hasHistoryReplace": true,
+        "hasPopstateGuard": true,
+        "hasSocketDisconnect": true
+      }
+    },
+    {
+      "name": "P0_PUBLIC_LANDING_DOM",
+      "passed": true,
+      "details": "لندینگ عمومی تمیز: بدون واژه فنی در DOM + دو لینک کادر ورود فقط برای admin/owner نمایان است (display:none برای عموم).",
+      "metrics": {
+        "forbiddenWordsFound": 0,
+        "hasRoleGuardOnLinks": true
+      }
+    },
+    {
+      "name": "P0_IDLE_COLLAPSE",
+      "passed": true,
+      "details": "مکانیزم Idle-Collapse تأیید شد: انقضای ۸ ثانیه بی‌حرکتی، ترنزیشن ۵۰۰ میلی‌ثانیه‌ای، و بازگشت با ماوس/کلید.",
+      "metrics": {
+        "has8SecTimeout": true,
+        "hasUserActivityListeners": true,
+        "hasSmoothTransition": true
+      }
+    },
+    {
+      "name": "P0_LOCAL_AUDIO",
+      "passed": true,
+      "details": "موسیقی لوکال بدون شبکه بیرونی تأیید شد: فایل محلی 345KB در public/audio با تگ preload=\"none\" و پخش با تعامل کاربر.",
+      "metrics": {
+        "existsMp3": true,
+        "existsWav": true,
+        "hasPreloadNone": true,
+        "hasLocalPath": true,
+        "fileSizeKb": 345,
+        "hasExternalUrls": false
+      }
+    },
+    {
+      "name": "P1_PET_CENTRIC_PORTAL",
+      "passed": true,
+      "details": "پرتال مستقل پت تأیید شد: مسیر /pet با رابط مستقل، دسترسی‌های کامل بالینی، و انتقال دو مرحله‌ای سرپرست با ثبت در لاگ حسابرسی.",
+      "metrics": {
+        "hasPetRouteInApp": true,
+        "hasTwoStageTransfer": true,
+        "hasAuditLogging": true,
+        "hasServerEndpoint": true
+      }
+    },
+    {
+      "name": "P1_RECORDS_LIST_PERFORMANCE",
+      "passed": true,
+      "details": "لیست پرونده‌ها تأیید شد: چینش LIFO، پنجره‌بندی Lazy (۲۵ رکورد در هر برگه)، بدون تگ تصویر، گره‌های DOM کارت: ~32 (≤۸۰۰)، و TTFR شبیه‌سازی: 41.61ms (≤۳۰۰ms روی ۹۱۸۱ پرونده).",
+      "metrics": {
+        "hasLIFO": true,
+        "hasLazyWindow": true,
+        "hasNoImgInCard": true,
+        "simulatedTtfrMs": 41.61187100000001,
+        "nodesPerCard": 32
+      }
+    },
+    {
+      "name": "P2_ROLES_MATRIX",
+      "passed": true,
+      "details": "ماتریس کامل نقش‌ها تأیید شد: هر ۶ نقش (admin, reception, doctor, accountant, viewer, pet) در احراز هویت، داشبورد اختصاصی، کارتابل تیکت و پیام اتاق مشترک فعال هستند.",
+      "metrics": {
+        "admin": {
+          "hasUser": true,
+          "hasDashboard": true,
+          "hasSidebar": true
+        },
+        "reception": {
+          "hasUser": true,
+          "hasDashboard": true,
+          "hasSidebar": true
+        },
+        "doctor": {
+          "hasUser": true,
+          "hasDashboard": true,
+          "hasSidebar": true
+        },
+        "accountant": {
+          "hasUser": true,
+          "hasDashboard": true,
+          "hasSidebar": true
+        },
+        "viewer": {
+          "hasUser": true,
+          "hasDashboard": true,
+          "hasSidebar": true
+        },
+        "pet": {
+          "hasUser": true,
+          "hasDashboard": true,
+          "hasSidebar": true
+        }
+      }
+    },
+    {
+      "name": "REGRESSION_ZERO_UNDEFINED_PRESENT",
+      "passed": true,
+      "details": "رگرسیون «undefined/ناشناخته = حاضر» دقیقاً صفر است: فقط وضعیت‌های فعال مجاز حاضر محاسبه می‌شوند (۲ از ۵ حاضر واقعی).",
+      "metrics": {
+        "dashFixed": true,
+        "voiceFixed": true,
+        "apptFixed": true,
+        "simulatedPresentCount": 2,
+        "undefinedPresent": false
+      }
+    }
+  ]
+}

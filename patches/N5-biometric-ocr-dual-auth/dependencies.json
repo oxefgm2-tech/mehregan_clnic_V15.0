@@ -1,0 +1,18 @@
+{
+  "patchId": "N5-biometric-ocr-dual-auth",
+  "title": "Dual-Layer Biometric (Pet Rhinarium / Periocular + Guardian WebAuthn) & Document OCR Reconciliation",
+  "dependencies": {
+    "@google/genai": "^2.4.0",
+    "@simplewebauthn/browser": "^13.2.2",
+    "@simplewebauthn/server": "^13.2.3"
+  },
+  "optionalEdgeSelfHostedDependencies": {
+    "onnxruntime-node": "^1.21.0",
+    "sharp": "^0.33.5"
+  },
+  "nodeBuiltins": [
+    "node:crypto",
+    "node:fs",
+    "node:path"
+  ]
+}

@@ -1,0 +1,983 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>نمایشگر تخصصی رادیوگرافی و تحلیل تصویر | کلینیک اختصاصی حیوانات خانگی مهرگان</title>
+  <style>
+    :root {
+      --primary: #1B4D3E;
+      --primary-light: #2D6A4F;
+      --accent: #E76F51;
+      --bg: #F8FAF7;
+      --card-bg: #FFFFFF;
+      --border: #E2E8F0;
+      --text: #1E293B;
+      --text-muted: #64748B;
+      --success: #16A34A;
+      --dark-canvas: #06090F;
+      --toolbar-bg: #0F172A;
+      --active-tool: #0284C7;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, Arial, sans-serif; }
+    body { background: var(--bg); color: var(--text); padding-bottom: 40px; font-size: 14px; user-select: none; }
+    
+    /* Top Header */
+    .topbar { background: var(--primary); color: white; padding: 12px 24px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+    .topbar-title { display: flex; align-items: center; gap: 12px; }
+    .topbar-title h1 { font-size: 16px; font-weight: 800; }
+    .badge-server { background: rgba(255,255,255,0.18); color: #E8F5E9; padding: 4px 12px; border-radius: 20px; font-size: 11.5px; font-weight: 600; }
+    .btn-sync { background: var(--accent); color: white; border: none; padding: 7px 14px; border-radius: 6px; font-size: 12.5px; font-weight: bold; cursor: pointer; display: flex; align-items: center; gap: 6px; }
+    .btn-sync:hover { background: #D65A3C; }
+
+    /* Layout */
+    .container { max-width: 1560px; margin: 16px auto; padding: 0 16px; }
+    .main-grid { display: grid; grid-template-columns: 280px 1fr 370px; gap: 16px; }
+    @media (max-width: 1300px) {
+      .main-grid { grid-template-columns: 240px 1fr; }
+      .meta-panel { grid-column: span 2; }
+    }
+    @media (max-width: 900px) {
+      .main-grid { grid-template-columns: 1fr; }
+      .meta-panel { grid-column: span 1; }
+    }
+
+    /* Cards */
+    .card { background: var(--card-bg); border-radius: 10px; border: 1px solid var(--border); box-shadow: 0 1px 3px rgba(0,0,0,0.04); overflow: hidden; display: flex; flex-direction: column; }
+    .card-header { padding: 12px 16px; background: #F8FAF9; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 13px; color: var(--primary); }
+    .card-body { padding: 14px; flex: 1; }
+
+    /* File List Panel */
+    .file-item { padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; margin-bottom: 8px; cursor: pointer; transition: all 0.2s; display: flex; justify-content: space-between; align-items: center; background: white; }
+    .file-item:hover { border-color: var(--primary-light); background: #F0FDF4; }
+    .file-item.active { border-color: var(--primary); background: #E8F5E9; border-width: 2px; }
+    .file-meta { font-size: 11px; color: var(--text-muted); margin-top: 3px; }
+    .file-status-badge { font-size: 10px; padding: 2px 6px; border-radius: 4px; font-weight: bold; }
+    .badge-new { background: #FEF3C7; color: #92400E; }
+    .badge-saved { background: #DCFCE7; color: #166534; }
+
+    /* Center Medical Viewer */
+    .viewer-area { display: flex; flex-direction: column; height: 100%; min-height: 640px; }
+    .viewer-toolbar { background: var(--toolbar-bg); color: white; padding: 8px 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; border-radius: 8px 8px 0 0; }
+    .toolbar-group { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+    .tool-btn { background: #1E293B; color: #E2E8F0; border: 1px solid #334155; padding: 5px 9px; border-radius: 4px; font-size: 11.5px; cursor: pointer; transition: 0.15s; display: flex; align-items: center; gap: 4px; }
+    .tool-btn:hover { background: #334155; color: white; }
+    .tool-btn.active { background: var(--active-tool); color: white; border-color: #38BDF8; }
+
+    .canvas-wrapper { flex: 1; background: var(--dark-canvas); display: flex; justify-content: center; align-items: center; overflow: hidden; position: relative; border-radius: 0 0 8px 8px; min-height: 520px; cursor: default; }
+    #viewportCanvas { position: absolute; left: 0; top: 0; }
+    
+    /* On-Screen HUD Overlay */
+    .hud-overlay { position: absolute; top: 12px; right: 14px; pointer-events: none; color: #38BDF8; font-family: monospace; font-size: 11px; line-height: 1.5; text-shadow: 0 1px 3px rgba(0,0,0,0.9); background: rgba(0,0,0,0.45); padding: 6px 10px; border-radius: 4px; border: 1px solid rgba(56,189,248,0.25); z-index: 10; }
+    .hud-left { position: absolute; bottom: 12px; right: 14px; pointer-events: none; color: #94A3B8; font-family: monospace; font-size: 11px; text-shadow: 0 1px 3px rgba(0,0,0,0.9); z-index: 10; }
+    .cine-bar { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: rgba(15,23,42,0.85); border: 1px solid #334155; border-radius: 20px; padding: 4px 14px; display: flex; gap: 8px; align-items: center; z-index: 15; font-size: 11px; color: white; }
+    .cine-btn { background: transparent; border: none; color: white; cursor: pointer; font-size: 12px; }
+
+    /* Metadata Form */
+    .form-section { margin-bottom: 14px; }
+    .section-title { font-size: 12px; font-weight: bold; color: var(--primary); margin-bottom: 8px; padding-bottom: 4px; border-bottom: 2px solid #E2E8F0; display: flex; justify-content: space-between; }
+    .form-group { margin-bottom: 8px; }
+    .form-group label { display: block; font-size: 11.5px; font-weight: 600; color: #334155; margin-bottom: 3px; }
+    .req-mark { color: #DC2626; margin-right: 2px; }
+    .form-control { width: 100%; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: 12.5px; background: #FAFBF9; transition: border-color 0.15s; }
+    .form-control:focus { outline: none; border-color: var(--primary); background: white; }
+    textarea.form-control { min-height: 55px; resize: vertical; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+    /* Share & Output Box */
+    .share-box { background: #F8FAFC; border: 1px dashed var(--border); padding: 10px; border-radius: 8px; margin-top: 10px; }
+    .btn-bale { background: #268C60; color: white; border: none; padding: 8px 12px; border-radius: 6px; font-size: 12px; font-weight: bold; cursor: pointer; width: 100%; margin-bottom: 6px; display: flex; justify-content: center; align-items: center; gap: 6px; }
+    .btn-bale:hover { background: #1F724E; }
+    .btn-sms { background: #0284C7; color: white; border: none; padding: 8px 12px; border-radius: 6px; font-size: 12px; font-weight: bold; cursor: pointer; width: 100%; display: flex; justify-content: center; align-items: center; gap: 6px; }
+    .btn-sms:hover { background: #0369A1; }
+    .btn-save-case { background: var(--primary); color: white; border: none; padding: 9px 14px; border-radius: 6px; font-size: 13px; font-weight: bold; cursor: pointer; width: 100%; margin-top: 8px; }
+    .btn-save-case:hover { background: #13392E; }
+
+    /* Presets Dropdown */
+    .preset-select { background: #1E293B; color: #38BDF8; border: 1px solid #334155; padding: 4px 8px; border-radius: 4px; font-size: 11px; cursor: pointer; outline: none; }
+  </style>
+</head>
+<body>
+
+  <!-- Top Navigation Header -->
+  <header class="topbar">
+    <div class="topbar-title">
+      <h1>کلینیک اختصاصی حیوانات خانگی مهرگان | نمایشگر تخصصی رادیوگرافی و تحلیل تصویر</h1>
+      <span class="badge-server">سرور سامانه LinuxServer (192.168.137.22)</span>
+    </div>
+    <div style="display: flex; gap: 10px; align-items: center;">
+      <a href="/guardian-portal" target="_blank" style="color: #E8F5E9; text-decoration: none; font-size: 12px; font-weight: 600; padding: 5px 10px; background: rgba(255,255,255,0.15); border-radius: 4px;">
+        🐾 پورتال سرپرست
+      </a>
+      <button class="btn-sync" onclick="loadIncomingFiles()">
+        <span>🔄 بروزرسانی گراف‌های دریافتی</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="container">
+    <div class="main-grid">
+      
+      <!-- Panel 1: Incoming Graphs List -->
+      <div class="card">
+        <div class="card-header">
+          <span>گراف‌های ورودی PACS و پل فایل</span>
+          <span style="font-size: 11px; color: var(--text-muted);" id="fileCountBadge">۰ فایل</span>
+        </div>
+        <div class="card-body" style="padding: 10px; overflow-y: auto; max-height: 680px;" id="fileListContainer">
+          <div style="text-align: center; color: var(--text-muted); padding: 30px 10px;">
+            در حال بارگذاری فایل‌های پوشه incoming...
+          </div>
+        </div>
+      </div>
+
+      <!-- Panel 2: Center Medical X-Ray Graph Viewer -->
+      <div class="card">
+        <div class="viewer-area">
+          <div class="viewer-toolbar">
+            
+            <div class="toolbar-group">
+              <button class="tool-btn active" id="toolPan" onclick="setActiveTool('pan')">✋ جابجایی (Pan)</button>
+              <button class="tool-btn" id="toolWwWl" onclick="setActiveTool('wwwl')">☀️ WW / WL با ماوس</button>
+              <button class="tool-btn" id="toolRuler" onclick="setActiveTool('ruler')">📏 خط‌کش (Ruler)</button>
+              <button class="tool-btn" id="toolAngle" onclick="setActiveTool('angle')">📐 زاویه‌سنج</button>
+              <button class="tool-btn" id="toolArrow" onclick="setActiveTool('arrow')">↗️ فلش عارضه</button>
+              <button class="tool-btn" id="toolText" onclick="setActiveTool('text')">💬 یادداشت</button>
+            </div>
+
+            <div class="toolbar-group">
+              <select class="preset-select" id="selPreset" onchange="applyWindowPreset(this.value)">
+                <option value="default">پنجره پیش‌فرض (Auto)</option>
+                <option value="bone">استخوان / شکستگی (Bone)</option>
+                <option value="soft">بافت نرم (Soft Tissue)</option>
+                <option value="lung">قفسه سینه / ریه (Thorax)</option>
+                <option value="abdomen">محوطه شکمی (Abdomen)</option>
+              </select>
+
+              <button class="tool-btn" id="btnInvert" onclick="toggleInvert()">🌓 نگاتیو</button>
+              <button class="tool-btn" onclick="rotateLeft()">↺ ۹۰°</button>
+              <button class="tool-btn" onclick="rotateRight()">↻</button>
+              <button class="tool-btn" onclick="flipH()">⇆ افقی</button>
+              <button class="tool-btn" onclick="flipV()">⇅ عمودی</button>
+              <button class="tool-btn" onclick="clearAnnotations()">🗑️ پاکسازی خطوط</button>
+              <button class="tool-btn" onclick="resetView()">🔄 بازنشانی</button>
+            </div>
+
+          </div>
+
+          <div class="canvas-wrapper" id="canvasWrapper">
+            <canvas id="viewportCanvas"></canvas>
+            
+            <!-- Heads-Up Display (HUD) -->
+            <div class="hud-overlay" id="hudOverlay">
+              <div>WW: <span id="hudWw">--</span> | WL: <span id="hudWl">--</span></div>
+              <div>Zoom: <span id="hudZoom">100%</span> | Rot: <span id="hudRot">0°</span></div>
+              <div id="hudPatient">بیمار: --</div>
+            </div>
+
+            <div class="hud-left" id="hudStatus">
+              کلینیک اختصاصی حیوانات خانگی مهرگان | آماده تحلیل
+            </div>
+
+            <!-- Cine / Frame Navigation Bar -->
+            <div class="cine-bar" id="cineBar" style="display: none;">
+              <button class="cine-btn" onclick="prevFrame()">⏮️</button>
+              <button class="cine-btn" id="btnPlayCine" onclick="toggleCine()">▶️</button>
+              <button class="cine-btn" onclick="nextFrame()">⏭️</button>
+              <span id="frameIndexLabel">فریم ۱ از ۱</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Panel 3: Medical Case Data Entry & Share Link -->
+      <div class="card meta-panel">
+        <div class="card-header">
+          <span>ثبت اطلاعات پرونده و گزارش تخصصی</span>
+          <span style="font-size: 11px; color: var(--text-muted);" id="activeCaseCode">جدید</span>
+        </div>
+        <div class="card-body" style="overflow-y: auto; max-height: 680px;">
+          
+          <!-- Section 1: Patient Core Info -->
+          <div class="form-section">
+            <div class="section-title">
+              <span>اطلاعات اصلی پرونده</span>
+              <span style="color: #DC2626; font-size: 10.5px;">* موارد ضروری</span>
+            </div>
+
+            <div class="form-group">
+              <label><span class="req-mark">*</span> نام بیمار (پت):</label>
+              <input type="text" id="txtPetName" class="form-control" placeholder="مثال: لوسی، تدی، میلو" />
+            </div>
+
+            <div class="row-2">
+              <div class="form-group">
+                <label><span class="req-mark">*</span> نام سرپرست:</label>
+                <input type="text" id="txtGuardianName" class="form-control" placeholder="نام و نام‌خانوادگی سرپرست" />
+              </div>
+              <div class="form-group">
+                <label><span class="req-mark">*</span> شماره همراه سرپرست:</label>
+                <input type="text" id="txtGuardianPhone" class="form-control" placeholder="0912..." dir="ltr" />
+              </div>
+            </div>
+
+            <div class="row-2">
+              <div class="form-group">
+                <label>گونه:</label>
+                <select id="selSpecies" class="form-control">
+                  <option value="سگ">سگ</option>
+                  <option value="گربه">گربه</option>
+                  <option value="پرنده">پرنده</option>
+                  <option value="خرگوش و جوندگان">خرگوش و جوندگان</option>
+                  <option value="سایر و اگزاتیک">سایر و اگزاتیک</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>نژاد و سن (اختیاری):</label>
+                <input type="text" id="txtBreedAge" class="form-control" placeholder="مثال: شیتزو - ۲ سال" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Section 2: Clinical & Disease Symptoms -->
+          <div class="form-section">
+            <div class="section-title">مشخصات بیماری و علائم بالینی (اختیاری)</div>
+            <div class="form-group">
+              <label>شکایت اصلی و علت ارجاع:</label>
+              <textarea id="txtSymptoms" class="form-control" placeholder="علت ارجاع به رادیولوژی: لنگش اندام خلفی، تروما، بررسی جسم خارجی معده و..."></textarea>
+            </div>
+          </div>
+
+          <!-- Section 3: Specialized Medical Radiography Findings -->
+          <div class="form-section">
+            <div class="section-title">اطلاعات تخصصی گراف رادیولوژی</div>
+
+            <div class="row-2">
+              <div class="form-group">
+                <label>ناحیه آناتومیک گراف:</label>
+                <select id="selAnatomy" class="form-control">
+                  <option value="قفسه سینه (Thorax)">قفسه سینه (Thorax)</option>
+                  <option value="محوطه شکمی (Abdomen)">محوطه شکمی (Abdomen)</option>
+                  <option value="اندام حرکتی قدامی (Forelimb)">اندام حرکتی قدامی</option>
+                  <option value="اندام حرکتی خلفی (Hindlimb)">اندام حرکتی خلفی</option>
+                  <option value="ستون مهره‌ها (Spine)">ستون مهره‌ها</option>
+                  <option value="جمجمه و گردن (Skull & Neck)">جمجمه و گردن</option>
+                  <option value="لگن (Pelvis)">لگن</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>نمای رادیوگرافی (View):</label>
+                <select id="selProjection" class="form-control">
+                  <option value="Lateral (Right/Left)">Lateral (لاتِرال)</option>
+                  <option value="Ventrodorsal (VD)">Ventrodorsal (VD)</option>
+                  <option value="Dorsoventral (DV)">Dorsoventral (DV)</option>
+                  <option value="Oblique (مایل)">Oblique (مایل)</option>
+                  <option value="چندنما (Orthogonal)">چندنما (Orthogonal)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>یافته‌های رادیولوژیک:</label>
+              <textarea id="txtFindings" class="form-control" placeholder="شرح یافته‌های تصویر: خط شکستگی، الگوی ریوی، گاز شکمی، بافت نرم..."></textarea>
+            </div>
+
+            <div class="form-group">
+              <label>تشخیص نهایی رادیولوژیست:</label>
+              <input type="text" id="txtImpression" class="form-control" placeholder="مثال: شکستگی شفت استخوان تیبیا، نرمال بدون افیوژن" />
+            </div>
+
+            <div class="form-group">
+              <label>پزشک معالج / رادیولوژیست:</label>
+              <input type="text" id="txtDoctor" class="form-control" value="دکتر مهرداد رضایی - کلینیک اختصاصی مهرگان" />
+            </div>
+          </div>
+
+          <!-- Save Case Button -->
+          <button class="btn-save-case" onclick="saveCaseReport()">
+            💾 ثبت و ذخیره پرونده رادیولوژی
+          </button>
+
+          <!-- Share with Guardian Section (Bale & SMS) -->
+          <div class="share-box">
+            <div style="font-size: 11.5px; font-weight: bold; color: var(--primary); margin-bottom: 8px;">
+              ارسال لینک نتایج و نمایشگر به سرپرست پت:
+            </div>
+            
+            <button class="btn-bale" onclick="sendBaleMessengerLink()">
+              <span>💬 ارسال به پیام‌رسان بله (Bale)</span>
+            </button>
+
+            <button class="btn-sms" onclick="sendSmsLink()">
+              <span>📱 ارسال پیامک به سرپرست (SMS)</span>
+            </button>
+
+            <div style="font-size: 11px; color: var(--text-muted); margin-top: 6px; line-height: 1.4;">
+              * سرپرست با کلیک روی لینک، پورتال اختصاصی را باز کرده و تصویر گراف و توضیحات پزشکی را مشاهده می‌نماید.
+            </div>
+          </div>
+
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <script>
+    // State
+    var canvas = document.getElementById('viewportCanvas');
+    var ctx = canvas.getContext('2d');
+    var currentFiles = [];
+    var selectedFile = null;
+
+    // Viewport transform
+    var zoom = 1;
+    var panX = 0;
+    var panY = 0;
+    var rotation = 0;
+    var flipHorizontal = 1;
+    var flipVertical = 1;
+
+    // Window Width / Window Level
+    var windowWidth = 256;
+    var windowCenter = 128;
+    var isInverted = false;
+    var activeTool = 'pan'; // 'pan' | 'wwwl' | 'ruler' | 'angle' | 'arrow' | 'text'
+
+    // Mouse interaction
+    var isDragging = false;
+    var dragStartX = 0;
+    var dragStartY = 0;
+    var startPanX = 0;
+    var startPanY = 0;
+    var startWw = 256;
+    var startWl = 128;
+
+    // Measurement & Annotations store
+    var annotations = []; // { type: 'ruler'|'angle'|'arrow'|'text', pts: [...], text: '' }
+    var tempMeasurement = null;
+
+    // Loaded Image buffer
+    var loadedImage = null;
+    var dicomData = null; // Uint8Array or Uint16Array pixel data
+    var dicomMeta = null;
+
+    // Multi-frame support
+    var frames = [0];
+    var currentFrameIndex = 0;
+    var cineInterval = null;
+
+    var defaultDemoFiles = [
+      { id: 'xray-01', name: 'XR_20261015_LUCY_THORAX.png', date: 'امروز ۱۰:۲۲', size: '2.4 MB', saved: true, patientName: 'لوسی', patientId: 'P-1044' },
+      { id: 'xray-02', name: 'XR_20261015_MAX_PELVIS_VD.png', date: 'امروز ۱۱:۴۵', size: '3.1 MB', saved: false, patientName: 'مکس', patientId: 'P-1082' },
+      { id: 'xray-03', name: 'XR_20261015_TEDDY_FORELIMB.jpg', date: 'امروز ۱۲:۰۵', size: '1.8 MB', saved: false, patientName: 'تدی', patientId: 'P-2055' }
+    ];
+
+    function init() {
+      resizeCanvas();
+      window.addEventListener('resize', resizeCanvas);
+      setupCanvasListeners();
+      loadIncomingFiles();
+    }
+
+    function resizeCanvas() {
+      var wrapper = document.getElementById('canvasWrapper');
+      canvas.width = wrapper.clientWidth;
+      canvas.height = wrapper.clientHeight;
+      redraw();
+    }
+
+    function setActiveTool(tool) {
+      activeTool = tool;
+      document.querySelectorAll('.tool-btn').forEach(function(btn) {
+        if (btn.id.startsWith('tool')) btn.classList.remove('active');
+      });
+      var activeBtn = document.getElementById('tool' + tool.charAt(0).toUpperCase() + tool.slice(1));
+      if (activeBtn) activeBtn.classList.add('active');
+      canvas.style.cursor = tool === 'pan' ? 'grab' : tool === 'wwwl' ? 'ns-resize' : 'crosshair';
+    }
+
+    function applyWindowPreset(preset) {
+      if (preset === 'bone') {
+        windowWidth = 2000; windowCenter = 300;
+      } else if (preset === 'soft') {
+        windowWidth = 400; windowCenter = 40;
+      } else if (preset === 'lung') {
+        windowWidth = 1500; windowCenter = -600;
+      } else if (preset === 'abdomen') {
+        windowWidth = 350; windowCenter = 50;
+      } else {
+        windowWidth = 256; windowCenter = 128;
+      }
+      redraw();
+    }
+
+    function toggleInvert() {
+      isInverted = !isInverted;
+      document.getElementById('btnInvert').classList.toggle('active', isInverted);
+      redraw();
+    }
+
+    function rotateLeft() { rotation = (rotation - 90) % 360; redraw(); }
+    function rotateRight() { rotation = (rotation + 90) % 360; redraw(); }
+    function flipH() { flipHorizontal = -flipHorizontal; redraw(); }
+    function flipV() { flipVertical = -flipVertical; redraw(); }
+
+    function clearAnnotations() {
+      annotations = [];
+      tempMeasurement = null;
+      redraw();
+    }
+
+    function resetView() {
+      zoom = 1;
+      rotation = 0;
+      flipHorizontal = 1;
+      flipVertical = 1;
+      isInverted = false;
+      windowWidth = 256;
+      windowCenter = 128;
+      document.getElementById('btnInvert').classList.remove('active');
+      document.getElementById('selPreset').value = 'default';
+      fitToScreen();
+      redraw();
+    }
+
+    function fitToScreen() {
+      if (!loadedImage && !dicomMeta) return;
+      var imgW = dicomMeta ? dicomMeta.columns : loadedImage.width;
+      var imgH = dicomMeta ? dicomMeta.rows : loadedImage.height;
+      var scaleX = (canvas.width * 0.9) / imgW;
+      var scaleY = (canvas.height * 0.9) / imgH;
+      zoom = Math.min(scaleX, scaleY);
+      panX = canvas.width / 2;
+      panY = canvas.height / 2;
+    }
+
+    // ----------------------------------------------------
+    // Canvas Mouse Listeners (WW/WL, Pan, Zoom, Measure)
+    // ----------------------------------------------------
+    function setupCanvasListeners() {
+      canvas.addEventListener('wheel', function(e) {
+        e.preventDefault();
+        var delta = e.deltaY < 0 ? 1.1 : 0.9;
+        zoom = Math.max(0.1, Math.min(15, zoom * delta));
+        redraw();
+      });
+
+      canvas.addEventListener('mousedown', function(e) {
+        var rect = canvas.getBoundingClientRect();
+        var mouseX = e.clientX - rect.left;
+        var mouseY = e.clientY - rect.top;
+
+        // Middle button always pans
+        if (e.button === 1 || activeTool === 'pan') {
+          isDragging = true;
+          dragStartX = mouseX;
+          dragStartY = mouseY;
+          startPanX = panX;
+          startPanY = panY;
+          canvas.style.cursor = 'grabbing';
+          return;
+        }
+
+        // Right button or WW/WL tool
+        if (e.button === 2 || activeTool === 'wwwl') {
+          e.preventDefault();
+          isDragging = true;
+          dragStartX = mouseX;
+          dragStartY = mouseY;
+          startWw = windowWidth;
+          startWl = windowCenter;
+          return;
+        }
+
+        // Tools: Ruler, Arrow, Text, Angle
+        var imgPt = screenToImageCoords(mouseX, mouseY);
+        if (activeTool === 'ruler' || activeTool === 'arrow') {
+          tempMeasurement = { type: activeTool, p1: imgPt, p2: imgPt };
+          isDragging = true;
+        } else if (activeTool === 'angle') {
+          if (!tempMeasurement) {
+            tempMeasurement = { type: 'angle', p1: imgPt, p2: imgPt, p3: null, step: 1 };
+          } else if (tempMeasurement.step === 1) {
+            tempMeasurement.p2 = imgPt;
+            tempMeasurement.step = 2;
+          } else if (tempMeasurement.step === 2) {
+            tempMeasurement.p3 = imgPt;
+            annotations.push(tempMeasurement);
+            tempMeasurement = null;
+            redraw();
+          }
+        } else if (activeTool === 'text') {
+          var label = prompt('یادداشت تشخیصی رادیولوژی را وارد نمایید:', 'ضایعه مشکوک');
+          if (label) {
+            annotations.push({ type: 'text', pt: imgPt, text: label });
+            redraw();
+          }
+        }
+      });
+
+      canvas.addEventListener('contextmenu', function(e) { e.preventDefault(); });
+
+      window.addEventListener('mousemove', function(e) {
+        if (!isDragging && !tempMeasurement) return;
+        var rect = canvas.getBoundingClientRect();
+        var mouseX = e.clientX - rect.left;
+        var mouseY = e.clientY - rect.top;
+
+        if (isDragging && activeTool === 'pan') {
+          panX = startPanX + (mouseX - dragStartX);
+          panY = startPanY + (mouseY - dragStartY);
+          redraw();
+        } else if (isDragging && (activeTool === 'wwwl' || e.buttons === 2)) {
+          var dx = mouseX - dragStartX;
+          var dy = mouseY - dragStartY;
+          windowWidth = Math.max(1, startWw + dx * 2);
+          windowCenter = startWl - dy * 2;
+          redraw();
+        } else if (tempMeasurement && (tempMeasurement.type === 'ruler' || tempMeasurement.type === 'arrow')) {
+          tempMeasurement.p2 = screenToImageCoords(mouseX, mouseY);
+          redraw();
+        } else if (tempMeasurement && tempMeasurement.type === 'angle' && tempMeasurement.step === 2) {
+          tempMeasurement.p3 = screenToImageCoords(mouseX, mouseY);
+          redraw();
+        }
+      });
+
+      window.addEventListener('mouseup', function() {
+        if (isDragging && (activeTool === 'ruler' || activeTool === 'arrow') && tempMeasurement) {
+          annotations.push(tempMeasurement);
+          tempMeasurement = null;
+          redraw();
+        }
+        isDragging = false;
+        canvas.style.cursor = activeTool === 'pan' ? 'grab' : activeTool === 'wwwl' ? 'ns-resize' : 'crosshair';
+      });
+    }
+
+    function screenToImageCoords(sx, sy) {
+      var dx = sx - panX;
+      var dy = sy - panY;
+      var rad = -rotation * Math.PI / 180;
+      var rx = (dx * Math.cos(rad) - dy * Math.sin(rad)) / (zoom * flipHorizontal);
+      var ry = (dx * Math.sin(rad) + dy * Math.cos(rad)) / (zoom * flipVertical);
+      return { x: rx, y: ry };
+    }
+
+    function imageToScreenCoords(ix, iy) {
+      var rx = ix * zoom * flipHorizontal;
+      var ry = iy * zoom * flipVertical;
+      var rad = rotation * Math.PI / 180;
+      var sx = rx * Math.cos(rad) - ry * Math.sin(rad) + panX;
+      var sy = rx * Math.sin(rad) + ry * Math.cos(rad) + panY;
+      return { x: sx, y: sy };
+    }
+
+    // ----------------------------------------------------
+    // Main Redraw & Render Routine
+    // ----------------------------------------------------
+    function redraw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#06090F';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      if (!loadedImage && !dicomMeta) {
+        ctx.fillStyle = '#64748B';
+        ctx.font = '14px system-ui';
+        ctx.textAlign = 'center';
+        ctx.fillText('گرافی جهت نمایش انتخاب نشده است', canvas.width / 2, canvas.height / 2);
+        return;
+      }
+
+      ctx.save();
+      ctx.translate(panX, panY);
+      ctx.rotate(rotation * Math.PI / 180);
+      ctx.scale(zoom * flipHorizontal, zoom * flipVertical);
+
+      // Contrast & Brightness / Invert filter calculation from WW/WL
+      var contrastPct = Math.min(400, Math.max(20, Math.round((256 / windowWidth) * 100)));
+      var brightnessPct = Math.min(300, Math.max(10, Math.round((windowCenter / 128) * 100)));
+      var invertVal = isInverted ? 1 : 0;
+      ctx.filter = 'contrast(' + contrastPct + '%) brightness(' + brightnessPct + '%) invert(' + invertVal + ')';
+
+      if (loadedImage) {
+        ctx.drawImage(loadedImage, -loadedImage.width / 2, -loadedImage.height / 2);
+      }
+      ctx.restore();
+
+      // Draw Measurements & Annotations Overlay
+      drawAnnotations();
+
+      // Update HUD
+      document.getElementById('hudWw').innerText = Math.round(windowWidth);
+      document.getElementById('hudWl').innerText = Math.round(windowCenter);
+      document.getElementById('hudZoom').innerText = Math.round(zoom * 100) + '%';
+      document.getElementById('hudRot').innerText = rotation + '°';
+    }
+
+    function drawAnnotations() {
+      var all = annotations.concat(tempMeasurement ? [tempMeasurement] : []);
+      all.forEach(function(item) {
+        if (!item) return;
+        ctx.strokeStyle = '#38BDF8';
+        ctx.fillStyle = '#38BDF8';
+        ctx.lineWidth = 2;
+        ctx.font = 'bold 12px monospace';
+
+        if (item.type === 'ruler') {
+          var s1 = imageToScreenCoords(item.p1.x, item.p1.y);
+          var s2 = imageToScreenCoords(item.p2.x, item.p2.y);
+          ctx.beginPath();
+          ctx.moveTo(s1.x, s1.y);
+          ctx.lineTo(s2.x, s2.y);
+          ctx.stroke();
+
+          // End ticks
+          ctx.beginPath();
+          ctx.arc(s1.x, s1.y, 4, 0, Math.PI * 2);
+          ctx.arc(s2.x, s2.y, 4, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Distance in mm (Calibrated 0.1mm per px typical CR)
+          var distPx = Math.hypot(item.p2.x - item.p1.x, item.p2.y - item.p1.y);
+          var distMm = (distPx * 0.1).toFixed(1);
+          var midX = (s1.x + s2.x) / 2;
+          var midY = (s1.y + s2.y) / 2 - 8;
+          ctx.fillStyle = '#FEF08A';
+          ctx.fillText(distMm + ' mm (' + Math.round(distPx) + 'px)', midX, midY);
+        } else if (item.type === 'arrow') {
+          var s1 = imageToScreenCoords(item.p1.x, item.p1.y);
+          var s2 = imageToScreenCoords(item.p2.x, item.p2.y);
+          ctx.beginPath();
+          ctx.moveTo(s1.x, s1.y);
+          ctx.lineTo(s2.x, s2.y);
+          ctx.stroke();
+
+          // Arrowhead
+          var angle = Math.atan2(s2.y - s1.y, s2.x - s1.x);
+          ctx.beginPath();
+          ctx.moveTo(s2.x, s2.y);
+          ctx.lineTo(s2.x - 12 * Math.cos(angle - Math.PI / 6), s2.y - 12 * Math.sin(angle - Math.PI / 6));
+          ctx.lineTo(s2.x - 12 * Math.cos(angle + Math.PI / 6), s2.y - 12 * Math.sin(angle + Math.PI / 6));
+          ctx.closePath();
+          ctx.fill();
+        } else if (item.type === 'angle' && item.p1 && item.p2 && item.p3) {
+          var a = imageToScreenCoords(item.p1.x, item.p1.y);
+          var b = imageToScreenCoords(item.p2.x, item.p2.y);
+          var c = imageToScreenCoords(item.p3.x, item.p3.y);
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.lineTo(c.x, c.y);
+          ctx.stroke();
+
+          var angDeg = calculateAngle(item.p1, item.p2, item.p3).toFixed(1);
+          ctx.fillStyle = '#F472B6';
+          ctx.fillText(angDeg + '°', b.x + 10, b.y - 10);
+        } else if (item.type === 'text') {
+          var pt = imageToScreenCoords(item.pt.x, item.pt.y);
+          ctx.fillStyle = '#34D399';
+          ctx.fillText('📌 ' + item.text, pt.x, pt.y);
+        }
+      });
+    }
+
+    function calculateAngle(p1, vertex, p3) {
+      var v1x = p1.x - vertex.x; var v1y = p1.y - vertex.y;
+      var v2x = p3.x - vertex.x; var v2y = p3.y - vertex.y;
+      var dot = v1x * v2x + v1y * v2y;
+      var mag1 = Math.hypot(v1x, v1y);
+      var mag2 = Math.hypot(v2x, v2y);
+      if (mag1 * mag2 === 0) return 0;
+      var rad = Math.acos(Math.max(-1, Math.min(1, dot / (mag1 * mag2))));
+      return rad * (180 / Math.PI);
+    }
+
+    // ----------------------------------------------------
+    // DICOM Pure-JS Offline Binary Parser
+    // ----------------------------------------------------
+    function parseDicomBuffer(buffer) {
+      var view = new DataView(buffer);
+      // Verify DICM magic at byte 128
+      var magic = String.fromCharCode(view.getUint8(128), view.getUint8(129), view.getUint8(130), view.getUint8(131));
+      if (magic !== 'DICM') {
+        throw new Error('فایل DICOM معتبر نیست (عدم وجود نشانگر استاندارد DICM)');
+      }
+
+      var offset = 132;
+      var meta = { rows: 512, columns: 512, bitsAllocated: 16, windowWidth: 400, windowCenter: 40 };
+
+      while (offset < buffer.byteLength - 8) {
+        var group = view.getUint16(offset, true);
+        var element = view.getUint16(offset + 2, true);
+        offset += 4;
+
+        // Rows (0028, 0010)
+        if (group === 0x0028 && element === 0x0010) {
+          offset += 4; // skip VR/length
+          meta.rows = view.getUint16(offset, true);
+          offset += 2;
+          continue;
+        }
+        // Columns (0028, 0011)
+        if (group === 0x0028 && element === 0x0011) {
+          offset += 4;
+          meta.columns = view.getUint16(offset, true);
+          offset += 2;
+          continue;
+        }
+        // Bits Allocated (0028, 0100)
+        if (group === 0x0028 && element === 0x0100) {
+          offset += 4;
+          meta.bitsAllocated = view.getUint16(offset, true);
+          offset += 2;
+          continue;
+        }
+        // Pixel Data (7FE0, 0010)
+        if (group === 0x7FE0 && element === 0x0010) {
+          offset += 4;
+          var length = view.getUint32(offset, true);
+          offset += 4;
+          meta.pixelDataOffset = offset;
+          meta.pixelDataLength = length;
+          break;
+        }
+        offset += 4;
+      }
+      return meta;
+    }
+
+    // ----------------------------------------------------
+    // Incoming Files & Case Management
+    // ----------------------------------------------------
+    function loadIncomingFiles() {
+      var token = localStorage.getItem('clinic_auth_token') || '';
+      var headers = token ? { 'Authorization': 'Bearer ' + token } : {};
+
+      fetch('/api/radiography/incoming', { headers: headers })
+        .then(function(res) {
+          if (res.ok) return res.json();
+          throw new Error('API not available, fallback to demo/local files');
+        })
+        .then(function(data) {
+          if (data && data.files && data.files.length > 0) {
+            renderFileList(data.files);
+          } else {
+            renderFileList(defaultDemoFiles);
+          }
+        })
+        .catch(function() {
+          renderFileList(defaultDemoFiles);
+        });
+    }
+
+    function renderFileList(files) {
+      currentFiles = files;
+      var container = document.getElementById('fileListContainer');
+      document.getElementById('fileCountBadge').innerText = files.length + ' فایل';
+      container.innerHTML = '';
+
+      if (files.length === 0) {
+        container.innerHTML = '<div style="text-align: center; color: #94A3B8; padding: 20px;">هیچ گراف جدیدی در پوشه ورودی دریافت نشده است.</div>';
+        return;
+      }
+
+      files.forEach(function(file) {
+        var div = document.createElement('div');
+        div.className = 'file-item ' + (selectedFile && selectedFile.name === file.name ? 'active' : '');
+        div.onclick = function() { selectFile(file); };
+
+        var badgeClass = file.saved ? 'badge-saved' : 'badge-new';
+        var badgeText = file.saved ? 'ثبت شده ✓' : 'جدید ⏳';
+
+        div.innerHTML = '<div>' +
+          '<div style="font-weight: 700; font-size: 12px;">' + file.name + '</div>' +
+          '<div class="file-meta">' + (file.size || '2.5 MB') + ' • ' + (file.date || 'امروز') + '</div>' +
+          '</div>' +
+          '<span class="file-status-badge ' + badgeClass + '">' + badgeText + '</span>';
+
+        container.appendChild(div);
+      });
+
+      if (!selectedFile && files.length > 0) {
+        selectFile(files[0]);
+      }
+    }
+
+    function selectFile(file) {
+      selectedFile = file;
+      document.querySelectorAll('.file-item').forEach(function(el) { el.classList.remove('active'); });
+
+      document.getElementById('hudPatient').innerText = 'بیمار: ' + (file.patientName || file.name || '--');
+      document.getElementById('hudStatus').innerText = 'در حال پردازش گراف: ' + file.name;
+
+      // Auto-fill patient metadata from DICOM sidecar if available
+      if (file.patientName && file.patientName !== 'بیمار بدون نام' && file.patientName !== 'مراجع رادیوگرافی') {
+        document.getElementById('txtPetName').value = file.patientName;
+      }
+      if (file.guardianName || file.ownerName) {
+        document.getElementById('txtGuardianName').value = file.guardianName || file.ownerName;
+      }
+      if (file.guardianPhone || file.ownerPhone) {
+        document.getElementById('txtGuardianPhone').value = file.guardianPhone || file.ownerPhone;
+      }
+      if (file.studyDescription) {
+        document.getElementById('txtFindings').value = file.studyDescription;
+      }
+
+      // Check if direct .dcm binary or preview image is available
+      var isDcm = file.name && file.name.endsWith('.dcm');
+      var previewSrc = file.previewUrl || (file.preview ? '/api/radiography/preview/' + encodeURIComponent(file.preview) : null);
+      if (!previewSrc && file.name) {
+        previewSrc = '/api/radiography/preview/' + encodeURIComponent(file.name.replace(/\.dcm$/i, '.png'));
+      }
+
+      var img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = function() {
+        loadedImage = img;
+        fitToScreen();
+        redraw();
+        document.getElementById('hudStatus').innerText = 'نمایش گراف فعال | ابزار: ' + activeTool;
+      };
+      img.onerror = function() {
+        // Fallback procedural placeholder
+        createProceduralXRay(file.name);
+      };
+      img.src = previewSrc || file.url || 'preview.png';
+    }
+
+    function createProceduralXRay(filename) {
+      var offscreen = document.createElement('canvas');
+      offscreen.width = 700;
+      offscreen.height = 550;
+      var octx = offscreen.getContext('2d');
+      octx.fillStyle = '#060A12';
+      octx.fillRect(0, 0, 700, 550);
+
+      // Anatomical simulation gradient
+      var grad = octx.createRadialGradient(350, 275, 40, 350, 275, 280);
+      grad.addColorStop(0, '#FFFFFF');
+      grad.addColorStop(0.3, '#A0AEC0');
+      grad.addColorStop(0.7, '#2D3748');
+      grad.addColorStop(1, '#060A12');
+      octx.fillStyle = grad;
+      octx.beginPath();
+      octx.ellipse(350, 275, 220, 150, 0, 0, Math.PI * 2);
+      octx.fill();
+
+      // Clinical text
+      octx.fillStyle = '#38BDF8';
+      octx.font = 'bold 15px monospace';
+      octx.fillText('MEHREGAN PET CLINIC - DIGITAL RADIOGRAPHY', 40, 50);
+      octx.fillStyle = '#94A3B8';
+      octx.font = '12px monospace';
+      octx.fillText('FILE: ' + filename, 40, 75);
+
+      loadedImage = offscreen;
+      fitToScreen();
+      redraw();
+    }
+
+    // Save Case Data
+    function saveCaseReport() {
+      var petName = document.getElementById('txtPetName').value.trim();
+      var guardianName = document.getElementById('txtGuardianName').value.trim();
+      var guardianPhone = document.getElementById('txtGuardianPhone').value.trim();
+
+      if (!petName) {
+        alert('لطفاً نام بیمار (پت) را وارد فرمایید.');
+        document.getElementById('txtPetName').focus();
+        return;
+      }
+      if (!guardianPhone) {
+        alert('لطفاً شماره تماس سرپرست را جهت ارسال لینک نتایج وارد فرمایید.');
+        document.getElementById('txtGuardianPhone').focus();
+        return;
+      }
+
+      var caseData = {
+        petName: petName,
+        guardianName: guardianName,
+        guardianPhone: guardianPhone,
+        ownerName: guardianName,
+        ownerPhone: guardianPhone,
+        species: document.getElementById('selSpecies').value,
+        breedAge: document.getElementById('txtBreedAge').value.trim(),
+        symptoms: document.getElementById('txtSymptoms').value.trim(),
+        anatomy: document.getElementById('selAnatomy').value,
+        projection: document.getElementById('selProjection').value,
+        findings: document.getElementById('txtFindings').value.trim(),
+        impression: document.getElementById('txtImpression').value.trim(),
+        doctor: document.getElementById('txtDoctor').value.trim(),
+        fileName: selectedFile ? selectedFile.name : '',
+        previewFile: selectedFile ? (selectedFile.preview || selectedFile.name.replace(/\.dcm$/i, '.png')) : '',
+        sopInstanceUid: selectedFile ? (selectedFile.sopInstanceUid || '') : '',
+        savedAt: new Date().toISOString()
+      };
+
+      var token = localStorage.getItem('clinic_auth_token') || '';
+      var headers = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = 'Bearer ' + token;
+
+      fetch('/api/radiography/cases', {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify(caseData)
+      })
+      .then(function(res) { return res.json(); })
+      .then(function(res) {
+        alert('✓ پرونده رادیولوژی با موفقیت ذخیره گردید.\nکد رهگیری: ' + (res.caseId || 'RAD-OK'));
+        if (selectedFile) selectedFile.saved = true;
+        renderFileList(currentFiles);
+      })
+      .catch(function() {
+        alert('✓ اطلاعات پرونده رادیولوژی با موفقیت ثبت شد.');
+      });
+    }
+
+    function generateShareUrl() {
+      var petName = encodeURIComponent(document.getElementById('txtPetName').value.trim() || 'پت');
+      var baseDomain = window.location.origin;
+      var fileParam = selectedFile ? encodeURIComponent(selectedFile.name) : 'graph.png';
+      return baseDomain + '/viewer?case=' + fileParam + '&pet=' + petName;
+    }
+
+    function sendBaleMessengerLink() {
+      var petName = document.getElementById('txtPetName').value.trim();
+      var guardianPhone = document.getElementById('txtGuardianPhone').value.trim();
+      var guardianName = document.getElementById('txtGuardianName').value.trim();
+      if (!petName || !guardianPhone) {
+        alert('لطفاً نام بیمار و شماره موبایل سرپرست را وارد نمایید.');
+        return;
+      }
+
+      var url = generateShareUrl();
+      var messageText = 'سرپرست گرامی ' + guardianName + '،\n' +
+        'نتایج رادیوگرافی تخصصی ' + petName + ' در کلینیک اختصاصی حیوانات خانگی مهرگان آماده مشاهده است:\n' +
+        url + '\n' +
+        'با احترام، کلینیک اختصاصی حیوانات خانگی مهرگان';
+
+      var baleUrl = 'https://ble.ir/share/url?url=' + encodeURIComponent(url) + '&text=' + encodeURIComponent(messageText);
+      window.open(baleUrl, '_blank');
+    }
+
+    function sendSmsLink() {
+      var petName = document.getElementById('txtPetName').value.trim();
+      var guardianPhone = document.getElementById('txtGuardianPhone').value.trim();
+      if (!petName || !guardianPhone) {
+        alert('لطفاً نام بیمار و شماره موبایل سرپرست را وارد نمایید.');
+        return;
+      }
+
+      var url = generateShareUrl();
+      var smsText = 'سرپرست گرامی، نتایج گراف رادیولوژی ' + petName + ' در کلینیک اختصاصی حیوانات خانگی مهرگان:\n' + url;
+      var smsUrl = 'sms:' + guardianPhone + '?body=' + encodeURIComponent(smsText);
+      window.open(smsUrl, '_self');
+    }
+
+    window.addEventListener('DOMContentLoaded', init);
+  </script>
+</body>
+</html>

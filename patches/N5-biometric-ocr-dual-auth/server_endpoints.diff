@@ -1,0 +1,38 @@
+--- a/config/roles.json
++++ b/config/roles.json
+@@ RBAC Permissions Added (Additive Only) @@
++ admin / it_developer:
++   "settings.biometric_ocr.manage"
++   "patients.biometric_enroll"
++   "patients.biometric_verify"
++   "portal.webauthn_manage"
++ senior_veterinarian / veterinarian / receptionist:
++   "patients.biometric_enroll"
++   "patients.biometric_verify"
++ guardian / owner / pet:
++   "portal.webauthn_manage"
+
+--- a/server.ts
++++ b/server.ts
+@@ Additive Storage & Dual-Layer Endpoints (/api/auth/dual-verify/*) @@
++ Storage Isolation:
++   File: data/biometric_registry.json (never writes vectors or images into data/clinic_store.json)
++   PostgreSQL (when DATABASE_URL is active): table biometric_registry_store (id INTEGER PRIMARY KEY, payload JSONB)
++
++ Endpoints:
++   GET    /api/auth/dual-verify/policy                    -> Read active DualBiometricOcrPolicy
++   PUT    /api/auth/dual-verify/policy                    -> Update policy (RBAC: settings.biometric_ocr.manage)
++   GET    /api/auth/dual-verify/status                    -> List pet template metadata & guardian Passkey summaries
++   POST   /api/auth/dual-verify/webauthn/register-options -> Generate FIDO2 registration options (RBAC: portal.webauthn_manage)
++   POST   /api/auth/dual-verify/webauthn/register-verify  -> Verify FIDO2 attestation / P-256 SPKI public key
++   POST   /api/auth/dual-verify/webauthn/auth-options     -> Generate FIDO2 authentication challenge
++   POST   /api/auth/dual-verify/webauthn/auth-verify      -> Verify FIDO2 assertion & issue signed biometricProofToken
++   DELETE /api/auth/dual-verify/webauthn/:credentialId    -> Revoke Passkey credential (owner or admin)
++   POST   /api/auth/dual-verify/pet/enroll                -> Extract & enroll L2-normalized pet nose/muzzle template (RBAC: patients.biometric_enroll)
++   DELETE /api/auth/dual-verify/pet/:petId                -> Revoke enrolled pet template (RBAC: patients.biometric_enroll)
++   POST   /api/auth/dual-verify/ocr/extract               -> Multimodal OCR + Modulo-11 National ID & 15-digit ISO microchip normalizer
++   POST   /api/auth/dual-verify/reconcile                 -> Deterministic 4-state reconciliation engine:
++                                                             VERIFIED_DUAL_MATCH | ENROLL_SUGGESTED | MANUAL_REVIEW_REQUIRED | CONFLICT_BLOCKED
++
++ Guardian Transfer Integration:
++   POST   /api/pet/change-guardian                        -> Accepts optional elevatedVerificationToken alongside existing 2-stage flow
