@@ -79,7 +79,10 @@ const getSafeProfile = (p?: Partial<ClinicProfileConfig> | null): ClinicProfileC
   lastUpdatedAt: p?.lastUpdatedAt || 'امروز',
   licenseNumber: p?.licenseNumber || '',
   autoExportParsianPreInvoice: Boolean(p?.autoExportParsianPreInvoice),
-  dualBiometricOcrAuth: p?.dualBiometricOcrAuth || DEFAULT_DUAL_BIOMETRIC_OCR_POLICY,
+  dualBiometricOcrAuth: {
+    ...DEFAULT_DUAL_BIOMETRIC_OCR_POLICY,
+    ...(p?.dualBiometricOcrAuth || {}),
+  },
 });
 
 export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProps> = ({
@@ -159,7 +162,13 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
         .getDualVerifyPolicy()
         .then((res) => {
           if (res?.success && res.policy) {
-            setFormData((prev) => ({ ...prev, dualBiometricOcrAuth: res.policy }));
+            setFormData((prev) => ({
+              ...prev,
+              dualBiometricOcrAuth: {
+                ...DEFAULT_DUAL_BIOMETRIC_OCR_POLICY,
+                ...res.policy,
+              },
+            }));
           }
         })
         .catch(() => undefined);
@@ -395,7 +404,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                   <label className="block text-xs font-bold text-[#4B5E43] mb-1.5">نام رسمی کلینیک</label>
                   <input
                     type="text"
-                    value={formData.clinicName}
+                    value={formData.clinicName ?? ''}
                     onChange={(e) => setFormData({ ...formData, clinicName: e.target.value })}
                     className="w-full bg-white border border-[#D5DDD0] rounded-xl px-3 py-2 text-sm text-[#2D3A27] font-bold focus:border-[#4A6741] focus:ring-1 focus:ring-[#4A6741] outline-hidden"
                   />
@@ -404,7 +413,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                   <label className="block text-xs font-bold text-[#4B5E43] mb-1.5">شعار و عنوان تخصصی</label>
                   <input
                     type="text"
-                    value={formData.tagline}
+                    value={formData.tagline ?? ''}
                     onChange={(e) => setFormData({ ...formData, tagline: e.target.value })}
                     className="w-full bg-white border border-[#D5DDD0] rounded-xl px-3 py-2 text-sm text-[#2D3A27] focus:border-[#4A6741] outline-hidden"
                   />
@@ -431,7 +440,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                     <div key={idx} className="flex items-center gap-1">
                       <input
                         type="text"
-                        value={phone}
+                        value={phone ?? ''}
                         onChange={(e) => handleUpdatePhone(idx, e.target.value)}
                         className="flex-1 bg-[#F7F8F3] border border-[#D5DDD0] rounded-lg px-2.5 py-1.5 text-xs text-[#2D3A27] font-mono outline-hidden"
                       />
@@ -454,7 +463,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                   </label>
                   <input
                     type="text"
-                    value={formData.emergencyPhone}
+                    value={formData.emergencyPhone ?? ''}
                     onChange={(e) => setFormData({ ...formData, emergencyPhone: e.target.value })}
                     className="w-full bg-red-50/50 border border-red-200 rounded-xl px-3 py-2 text-xs text-red-900 font-bold outline-hidden"
                   />
@@ -895,7 +904,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                 <label className="block text-xs font-bold text-[#4B5E43] mb-1.5">معرفی و بیوگرافی کلینیک</label>
                 <textarea
                   rows={3}
-                  value={formData.aboutUsText}
+                  value={formData.aboutUsText ?? ''}
                   onChange={(e) => setFormData({ ...formData, aboutUsText: e.target.value })}
                   className="w-full bg-white border border-[#D5DDD0] rounded-xl p-3 text-xs text-[#2D3A27] leading-relaxed outline-hidden"
                 />
@@ -910,7 +919,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                 <label className="block text-xs font-bold text-[#4B5E43] mb-1.5">نشانی پستی دقیق کلینیک</label>
                 <input
                   type="text"
-                  value={formData.address}
+                  value={formData.address ?? ''}
                   onChange={(e) => setFormData({ ...formData, address: e.target.value })}
                   className="w-full bg-white border border-[#D5DDD0] rounded-xl px-3 py-2 text-xs text-[#2D3A27] font-medium outline-hidden"
                 />
@@ -920,7 +929,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                   <label className="block text-xs font-bold text-[#4B5E43] mb-1">کد پستی ده رقمی</label>
                   <input
                     type="text"
-                    value={formData.postalCode}
+                    value={formData.postalCode ?? ''}
                     onChange={(e) => setFormData({ ...formData, postalCode: e.target.value })}
                     className="w-full bg-white border border-[#D5DDD0] rounded-xl px-3 py-2 text-xs font-mono text-[#2D3A27] outline-hidden"
                   />
@@ -931,7 +940,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                     <input
                       type="number"
                       step="0.0001"
-                      value={formData.coordinates.lat}
+                      value={formData.coordinates?.lat ?? 0}
                       onChange={(e) =>
                         setFormData({
                           ...formData,
@@ -946,7 +955,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                     <input
                       type="number"
                       step="0.0001"
-                      value={formData.coordinates.lng}
+                      value={formData.coordinates?.lng ?? 0}
                       onChange={(e) =>
                         setFormData({
                           ...formData,
@@ -1070,7 +1079,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <input
                           type="text"
-                          value={doc.name}
+                          value={doc.name ?? ''}
                           onChange={(e) => {
                             const updated = [...(formData.doctors || [])];
                             updated[idx].name = e.target.value;
@@ -1081,7 +1090,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                         />
                         <input
                           type="text"
-                          value={doc.medicalCode}
+                          value={doc.medicalCode ?? ''}
                           onChange={(e) => {
                             const updated = [...(formData.doctors || [])];
                             updated[idx].medicalCode = e.target.value;
@@ -1093,7 +1102,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                       </div>
                       <input
                         type="text"
-                        value={doc.title}
+                        value={doc.title ?? ''}
                         onChange={(e) => {
                           const updated = [...(formData.doctors || [])];
                           updated[idx].title = e.target.value;
@@ -1104,7 +1113,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                       />
                       <textarea
                         rows={2}
-                        value={doc.bioText}
+                        value={doc.bioText ?? ''}
                         onChange={(e) => {
                           const updated = [...(formData.doctors || [])];
                           updated[idx].bioText = e.target.value;
@@ -1352,8 +1361,10 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
 
           {/* BIOMETRIC + OCR DUAL AUTH POLICY SUBTAB */}
           {activeSubTab === 'biometric_ocr' && canManageSettings && (() => {
-            const pol: DualBiometricOcrPolicy =
-              formData.dualBiometricOcrAuth || DEFAULT_DUAL_BIOMETRIC_OCR_POLICY;
+            const pol: DualBiometricOcrPolicy = {
+              ...DEFAULT_DUAL_BIOMETRIC_OCR_POLICY,
+              ...(formData.dualBiometricOcrAuth || {}),
+            };
             const updatePol = (patch: Partial<DualBiometricOcrPolicy>) => {
               setFormData((prev) => ({
                 ...prev,
@@ -1414,11 +1425,28 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                   )}
 
                   {/* Workflow Toggles */}
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50/70 border border-amber-300 cursor-pointer md:col-span-2">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(pol.biometricLoginEnabled)}
+                        onChange={(e) => updatePol({ biometricLoginEnabled: e.target.checked })}
+                        className="mt-0.5"
+                      />
+                      <div className="text-xs">
+                        <div className="font-black text-[#2D3A27]">
+                          نمایش مسیر ورود بیومتریک در صفحه ورود (وب و کلاینت ویندوز)
+                        </div>
+                        <div className="text-[11px] text-[#5C7457]">
+                          تا پیش از تکمیل اسکن و معرفی پارامترهای بیومتریک کاربران و پت‌ها در پروفایل‌ها، غیرفعال نگه دارید تا صفحه ورود ساده و بدون ابهام بماند.
+                        </div>
+                      </div>
+                    </label>
+
                     <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#F7F8F3] border border-[#D5DDD0] cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={pol.enabledInReceptionCheckIn}
+                        checked={Boolean(pol.enabledInReceptionCheckIn)}
                         onChange={(e) => updatePol({ enabledInReceptionCheckIn: e.target.checked })}
                         className="mt-0.5"
                       />
@@ -1431,7 +1459,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                     <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#F7F8F3] border border-[#D5DDD0] cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={pol.enabledInGuardianPortal}
+                        checked={Boolean(pol.enabledInGuardianPortal)}
                         onChange={(e) => updatePol({ enabledInGuardianPortal: e.target.checked })}
                         className="mt-0.5"
                       />
@@ -1441,10 +1469,10 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                       </div>
                     </label>
 
-                    <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#F7F8F3] border border-[#D5DDD0] cursor-pointer">
+                    <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#F7F8F3] border border-[#D5DDD0] cursor-pointer md:col-span-2">
                       <input
                         type="checkbox"
-                        checked={pol.requireDualMatchForGuardianTransfer}
+                        checked={Boolean(pol.requireDualMatchForGuardianTransfer)}
                         onChange={(e) => updatePol({ requireDualMatchForGuardianTransfer: e.target.checked })}
                         className="mt-0.5"
                       />
@@ -1460,14 +1488,14 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                     <div className="p-3 rounded-xl bg-[#F7F8F3] border border-[#E6E9DF] space-y-1.5">
                       <div className="flex justify-between text-xs font-bold text-[#2D3A27]">
                         <span>حداقل شباهت قطعی بیومتریک</span>
-                        <span className="font-mono tabular-nums">{Math.round(pol.petBiometricMinSimilarity * 100)}%</span>
+                        <span className="font-mono tabular-nums">{Math.round((pol.petBiometricMinSimilarity ?? 0.88) * 100)}%</span>
                       </div>
                       <input
                         type="range"
                         min={0.60}
                         max={0.98}
                         step={0.01}
-                        value={pol.petBiometricMinSimilarity}
+                        value={pol.petBiometricMinSimilarity ?? 0.88}
                         onChange={(e) => updatePol({ petBiometricMinSimilarity: Number(e.target.value) })}
                         className="w-full accent-[#4A6741]"
                       />
@@ -1476,14 +1504,14 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                     <div className="p-3 rounded-xl bg-[#F7F8F3] border border-[#E6E9DF] space-y-1.5">
                       <div className="flex justify-between text-xs font-bold text-[#2D3A27]">
                         <span>کف بازبینی انسانی (خاکستری)</span>
-                        <span className="font-mono tabular-nums">{Math.round(pol.petBiometricReviewFloor * 100)}%</span>
+                        <span className="font-mono tabular-nums">{Math.round((pol.petBiometricReviewFloor ?? 0.72) * 100)}%</span>
                       </div>
                       <input
                         type="range"
                         min={0.50}
                         max={0.90}
                         step={0.01}
-                        value={pol.petBiometricReviewFloor}
+                        value={pol.petBiometricReviewFloor ?? 0.72}
                         onChange={(e) => updatePol({ petBiometricReviewFloor: Number(e.target.value) })}
                         className="w-full accent-[#4A6741]"
                       />
@@ -1492,14 +1520,14 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                     <div className="p-3 rounded-xl bg-[#F7F8F3] border border-[#E6E9DF] space-y-1.5">
                       <div className="flex justify-between text-xs font-bold text-[#2D3A27]">
                         <span>حداقل اطمینان استخراج OCR</span>
-                        <span className="font-mono tabular-nums">{Math.round(pol.ocrMinConfidence * 100)}%</span>
+                        <span className="font-mono tabular-nums">{Math.round((pol.ocrMinConfidence ?? 0.85) * 100)}%</span>
                       </div>
                       <input
                         type="range"
                         min={0.60}
                         max={0.98}
                         step={0.01}
-                        value={pol.ocrMinConfidence}
+                        value={pol.ocrMinConfidence ?? 0.85}
                         onChange={(e) => updatePol({ ocrMinConfidence: Number(e.target.value) })}
                         className="w-full accent-[#4A6741]"
                       />
@@ -1518,7 +1546,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                         <label key={doc.id} className="flex items-center gap-2 text-xs text-[#2D3A27] cursor-pointer">
                           <input
                             type="checkbox"
-                            checked={pol.allowedOcrDocumentTypes.includes(doc.id)}
+                            checked={(pol.allowedOcrDocumentTypes || []).includes(doc.id)}
                             onChange={() => toggleDocType(doc.id)}
                           />
                           <span>{doc.label}</span>
@@ -1535,7 +1563,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                           type="number"
                           min={1}
                           max={120}
-                          value={pol.elevatedVerificationTtlMinutes}
+                          value={pol.elevatedVerificationTtlMinutes ?? 15}
                           onChange={(e) => updatePol({ elevatedVerificationTtlMinutes: Number(e.target.value) })}
                           className="w-full bg-white border border-[#D5DDD0] rounded-lg px-2.5 py-1.5 text-xs font-mono tabular-nums text-[#2D3A27]"
                         />
@@ -1548,7 +1576,7 @@ export const ClinicProfileSettingsModal: React.FC<ClinicProfileSettingsModalProp
                           type="number"
                           min={30}
                           max={512}
-                          value={pol.maxImagePayloadKilobytes}
+                          value={pol.maxImagePayloadKilobytes ?? 180}
                           onChange={(e) => updatePol({ maxImagePayloadKilobytes: Number(e.target.value) })}
                           className="w-full bg-white border border-[#D5DDD0] rounded-lg px-2.5 py-1.5 text-xs font-mono tabular-nums text-[#2D3A27]"
                         />

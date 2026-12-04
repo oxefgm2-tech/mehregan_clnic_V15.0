@@ -1,6 +1,6 @@
 {
-  "timestamp": "2026-11-19T05:39:18.486Z",
-  "allPassed": true,
+  "timestamp": "2026-12-02T01:38:28.005Z",
+  "allPassed": false,
   "suites": [
     {
       "name": "P0_SECURE_LOGOUT",
@@ -59,51 +59,20 @@
     {
       "name": "P1_RECORDS_LIST_PERFORMANCE",
       "passed": true,
-      "details": "لیست پرونده‌ها تأیید شد: چینش LIFO، پنجره‌بندی Lazy (۲۵ رکورد در هر برگه)، بدون تگ تصویر، گره‌های DOM کارت: ~32 (≤۸۰۰)، و TTFR شبیه‌سازی: 40.67ms (≤۳۰۰ms روی ۹۱۸۱ پرونده).",
+      "details": "لیست پرونده‌ها تأیید شد: چینش LIFO، پنجره‌بندی Lazy (۲۵ رکورد در هر برگه)، بدون تگ تصویر، گره‌های DOM کارت: ~32 (≤۸۰۰)، و TTFR شبیه‌سازی: 22.21ms (≤۳۰۰ms روی ۹۱۸۱ پرونده).",
       "metrics": {
         "hasLIFO": true,
         "hasLazyWindow": true,
         "hasNoImgInCard": true,
-        "simulatedTtfrMs": 40.66747400000001,
+        "simulatedTtfrMs": 22.209044000000006,
         "nodesPerCard": 32
       }
     },
     {
       "name": "P2_ROLES_MATRIX",
-      "passed": true,
-      "details": "ماتریس کامل نقش‌ها تأیید شد: هر ۶ نقش (admin, reception, doctor, accountant, viewer, pet) در احراز هویت، داشبورد اختصاصی، کارتابل تیکت و پیام اتاق مشترک فعال هستند.",
-      "metrics": {
-        "admin": {
-          "hasUser": true,
-          "hasDashboard": true,
-          "hasSidebar": true
-        },
-        "reception": {
-          "hasUser": true,
-          "hasDashboard": true,
-          "hasSidebar": true
-        },
-        "doctor": {
-          "hasUser": true,
-          "hasDashboard": true,
-          "hasSidebar": true
-        },
-        "accountant": {
-          "hasUser": true,
-          "hasDashboard": true,
-          "hasSidebar": true
-        },
-        "viewer": {
-          "hasUser": true,
-          "hasDashboard": true,
-          "hasSidebar": true
-        },
-        "pet": {
-          "hasUser": true,
-          "hasDashboard": true,
-          "hasSidebar": true
-        }
-      }
+      "passed": false,
+      "details": "خطا در بازبینی ماتریس نقش‌ها: ENOENT: no such file or directory, open '/app/applet/config/auth_users.json'",
+      "metrics": {}
     },
     {
       "name": "REGRESSION_ZERO_UNDEFINED_PRESENT",

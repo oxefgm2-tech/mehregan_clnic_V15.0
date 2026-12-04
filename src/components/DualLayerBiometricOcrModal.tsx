@@ -36,6 +36,8 @@ export interface DualLayerBiometricOcrModalProps {
   targetPet?: Pet | null;
   policy?: DualBiometricOcrPolicy;
   canEnrollBiometric?: boolean;
+  enrollOnly?: boolean;
+  onEnrolled?: () => void;
   onVerifiedMatch?: (result: DualVerifyReconcileResult) => void;
 }
 
@@ -157,10 +159,12 @@ export const DualLayerBiometricOcrModal: React.FC<DualLayerBiometricOcrModalProp
   targetPet,
   policy = DEFAULT_DUAL_BIOMETRIC_OCR_POLICY,
   canEnrollBiometric = false,
+  enrollOnly = false,
+  onEnrolled,
   onVerifiedMatch,
 }) => {
   const [biometricChannel, setBiometricChannel] = useState<'pet_camera' | 'guardian_webauthn'>(
-    workflow === 'reception_checkin' ? 'pet_camera' : 'guardian_webauthn'
+    enrollOnly || workflow === 'reception_checkin' ? 'pet_camera' : 'guardian_webauthn'
   );
   const [speciesHint, setSpeciesHint] = useState<'سگ' | 'گربه'>(
     targetPet?.species === 'گربه' ? 'گربه' : 'سگ'
@@ -211,7 +215,7 @@ export const DualLayerBiometricOcrModal: React.FC<DualLayerBiometricOcrModalProp
       return;
     }
     setSpeciesHint(targetPet?.species === 'گربه' ? 'گربه' : 'سگ');
-    setBiometricChannel(workflow === 'reception_checkin' ? 'pet_camera' : 'guardian_webauthn');
+    setBiometricChannel(enrollOnly || workflow === 'reception_checkin' ? 'pet_camera' : 'guardian_webauthn');
     setReconcileResult(null);
     setFeedbackError(null);
     setFeedbackSuccess(null);
@@ -405,16 +409,22 @@ export const DualLayerBiometricOcrModal: React.FC<DualLayerBiometricOcrModalProp
     setIsEnrolling(true);
     setFeedbackError(null);
     try {
-      const res = await apiClient.enrollPetBiometric({
-        petId: enrollPetId,
-        petImageBase64: petRoiDataUrl,
-        species: targetPet?.species || speciesHint,
-      });
+      const res = enrollOnly
+        ? await apiClient.enrollPetProfileBiometric(enrollPetId, {
+            petImageBase64: petRoiDataUrl,
+            species: targetPet?.species || speciesHint,
+          })
+        : await apiClient.enrollPetBiometric({
+            petId: enrollPetId,
+            petImageBase64: petRoiDataUrl,
+            species: targetPet?.species || speciesHint,
+          });
       if (!res.success) {
         throw new Error(res.error || 'خطا در ثبت الگوی بیومتریک.');
       }
       setHasEnrolledTemplate(true);
-      setFeedbackSuccess(res.message || 'الگوی مرجع بیومتریک پت در ریجستری مجزا ذخیره شد.');
+      setFeedbackSuccess(res.message || 'الگوی مرجع بیومتریک پت در پروفایل ذخیره شد.');
+      if (onEnrolled) onEnrolled();
     } catch (err: any) {
       setFeedbackError(err?.message || 'خطا در ذخیرهٔ الگوی بیومتریک حیوان.');
     } finally {
@@ -491,7 +501,7 @@ export const DualLayerBiometricOcrModal: React.FC<DualLayerBiometricOcrModalProp
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[#1B2418]/75 backdrop-blur-xs overflow-y-auto"
       dir="rtl"
     >
-      <div className="bg-[#FAFBF7] text-[#2D3A27] w-full max-w-4xl rounded-2xl border border-[#D5DDD0] shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+      <div className={`bg-[#FAFBF7] text-[#2D3A27] w-full ${enrollOnly ? 'max-w-xl' : 'max-w-4xl'} rounded-2xl border border-[#D5DDD0] shadow-2xl overflow-hidden flex flex-col max-h-[92vh]`}>
         {/* Header */}
         <div className="bg-[#2D3A27] text-[#F7F8F3] px-5 py-4 flex items-center justify-between border-b border-[#3E5236]">
           <div className="flex items-center gap-3">
@@ -500,7 +510,9 @@ export const DualLayerBiometricOcrModal: React.FC<DualLayerBiometricOcrModalProp
             </div>
             <div>
               <h3 className="text-sm sm:text-base font-black">
-                احراز هویت و تطبیق دولایه (بیومتریک پت/سرپرست + خوانش هوشمند OCR)
+                {enrollOnly
+                  ? 'معرفی و اسکن پارامترهای بیومتریک پت در پروفایل'
+                  : 'احراز هویت و تطبیق دولایه (بیومتریک پت/سرپرست + خوانش هوشمند OCR)'}
               </h3>
               <p className="text-[11px] text-[#B8C9B0] mt-0.5">
                 {targetPet
@@ -541,17 +553,17 @@ export const DualLayerBiometricOcrModal: React.FC<DualLayerBiometricOcrModalProp
             </div>
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className={`grid grid-cols-1 ${enrollOnly ? '' : 'lg:grid-cols-2'} gap-5`}>
             {/* LAYER 1: BIOMETRIC */}
             <div className="bg-white rounded-2xl border border-[#E6E9DF] p-4 space-y-4 flex flex-col justify-between">
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-[#E6E9DF] pb-2.5">
                   <div className="flex items-center gap-2">
                     <span className="px-2 py-0.5 rounded-md bg-[#2D3A27] text-white text-[11px] font-bold tabular-nums">
-                      لایه ۱
+                      {enrollOnly ? 'اسکن پروفایل' : 'لایه ۱'}
                     </span>
                     <h4 className="text-xs sm:text-sm font-extrabold text-[#2D3A27]">
-                      سیگنال بیومتریک (پت یا سرپرست)
+                      {enrollOnly ? 'اسکن بینی سگ یا پوزه و چشم گربه' : 'سیگنال بیومتریک (پت یا سرپرست)'}
                     </h4>
                   </div>
                   {targetPet && (
@@ -567,7 +579,8 @@ export const DualLayerBiometricOcrModal: React.FC<DualLayerBiometricOcrModalProp
                   )}
                 </div>
 
-                {/* Channel Switcher */}
+                {/* Channel Switcher (hidden in enrollOnly mode) */}
+                {!enrollOnly && (
                 <div className="grid grid-cols-2 gap-2 bg-[#F7F8F3] p-1 rounded-xl border border-[#E6E9DF]">
                   <button
                     type="button"
@@ -597,6 +610,7 @@ export const DualLayerBiometricOcrModal: React.FC<DualLayerBiometricOcrModalProp
                     <span>Passkey سرپرست</span>
                   </button>
                 </div>
+                )}
 
                 {biometricChannel === 'pet_camera' ? (
                   <div className="space-y-3">
@@ -789,7 +803,8 @@ export const DualLayerBiometricOcrModal: React.FC<DualLayerBiometricOcrModalProp
               )}
             </div>
 
-            {/* LAYER 2: DOCUMENT OCR */}
+            {/* LAYER 2: DOCUMENT OCR (hidden in enrollOnly mode) */}
+            {!enrollOnly && (
             <div className="bg-white rounded-2xl border border-[#E6E9DF] p-4 space-y-4 flex flex-col justify-between">
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-[#E6E9DF] pb-2.5">
@@ -910,6 +925,7 @@ export const DualLayerBiometricOcrModal: React.FC<DualLayerBiometricOcrModalProp
                 </div>
               </div>
             </div>
+            )}
           </div>
 
           {/* RECONCILIATION VERDICT PANEL */}
@@ -1045,19 +1061,21 @@ export const DualLayerBiometricOcrModal: React.FC<DualLayerBiometricOcrModalProp
             >
               بستن
             </button>
-            <button
-              type="button"
-              disabled={isReconciling}
-              onClick={handleExecuteReconciliation}
-              className="px-5 py-2.5 rounded-xl bg-[#4A6741] hover:bg-[#384E31] text-white text-xs font-black flex items-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
-            >
-              {isReconciling ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <RefreshCw className="w-4 h-4" />
-              )}
-              <span>اجرای تطبیق متقاطع دولایه</span>
-            </button>
+            {!enrollOnly && (
+              <button
+                type="button"
+                disabled={isReconciling}
+                onClick={handleExecuteReconciliation}
+                className="px-5 py-2.5 rounded-xl bg-[#4A6741] hover:bg-[#384E31] text-white text-xs font-black flex items-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
+              >
+                {isReconciling ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-4 h-4" />
+                )}
+                <span>اجرای تطبیق متقاطع دولایه</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

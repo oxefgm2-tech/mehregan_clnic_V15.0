@@ -20,6 +20,8 @@ import {
   VolumeX,
   Camera,
   ShieldCheck,
+  ShoppingBag,
+  BookOpen,
 } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
 import { ActiveLivenessBiometricModal } from './ActiveLivenessBiometricModal';
@@ -111,18 +113,21 @@ interface PublicLandingPageProps {
   onLoginSuccess: (user: any, token: string) => void;
   currentUserRole?: string;
   onOpenInviteModal?: () => void;
+  onNavigate?: (path: string) => void;
 }
 
 export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
   onLoginSuccess,
   currentUserRole,
   onOpenInviteModal,
+  onNavigate,
 }) => {
   const [currentSlide, setCurrentSlide] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
 
   // Login form state
+  const [biometricLoginEnabled, setBiometricLoginEnabled] = useState(false);
   const [activeLoginTab, setActiveLoginTab] = useState<'staff' | 'guardian' | 'pet'>('staff');
   const [isLivenessModalOpen, setIsLivenessModalOpen] = useState(false);
   const [username, setUsername] = useState('');
@@ -130,6 +135,17 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isCardExpanded, setIsCardExpanded] = useState(true);
+
+  useEffect(() => {
+    apiClient
+      .getDualVerifyPolicy()
+      .then((res) => {
+        if (res?.success && res.policy) {
+          setBiometricLoginEnabled(Boolean(res.policy.biometricLoginEnabled));
+        }
+      })
+      .catch(() => undefined);
+  }, []);
 
   // Temporary password change state
   const [mustChangePassword, setMustChangePassword] = useState(false);
@@ -389,8 +405,28 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
           </div>
         </div>
 
-        {/* Header Controls: Local Ambient Audio + Slide Pause */}
-        <div className="flex items-center gap-2.5">
+        {/* Header Controls: Public Storefront + Local Ambient Audio + Slide Pause */}
+        <div className="flex items-center gap-2">
+          {onNavigate && (
+            <>
+              <button
+                type="button"
+                onClick={() => onNavigate('/shop')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/35 text-xs font-bold text-emerald-100 transition-all backdrop-blur-md cursor-pointer"
+              >
+                <ShoppingBag className="w-3.5 h-3.5 text-emerald-300" />
+                <span>فروشگاه پت‌شاپ</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('/petcareguides')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-bold text-white transition-all backdrop-blur-md cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-sky-300" />
+                <span className="hidden sm:inline">راهنمای نگهداری</span>
+              </button>
+            </>
+          )}
           {/* Local Calming Music Player with preload=none */}
           <button
             type="button"
@@ -535,14 +571,18 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
               </div>
               <div>
                 <h3 className="text-sm font-black text-white">
-                  {activeLoginTab === 'staff'
+                  {!biometricLoginEnabled || activeLoginTab === 'staff'
                     ? 'ورود کادر درمان و پرسنل'
                     : activeLoginTab === 'guardian'
                     ? 'ورود سرپرست بیمار'
                     : 'شناسایی و احراز هویت پت'}
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  {isCardExpanded ? 'احراز هویت بیومتریک و پرونده مهرگان' : 'جهت باز شدن کلیک نمایید'}
+                  {isCardExpanded
+                    ? biometricLoginEnabled
+                      ? 'احراز هویت بیومتریک و پرونده مهرگان'
+                      : 'دسترسی امن به سامانه پرونده کلینیک مهرگان'
+                    : 'جهت باز شدن کلیک نمایید'}
                 </p>
               </div>
             </div>
@@ -563,54 +603,56 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
           {/* Form Content - smoothly hidden when collapsed */}
           {isCardExpanded && (
             <div className="animate-fadeIn">
-              {/* 3-Route Navigation Tabs */}
-              <div className="grid grid-cols-3 gap-1 bg-slate-900/90 p-1 rounded-2xl border border-white/10 mb-3.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveLoginTab('staff');
-                    setLoginError(null);
-                    resetIdleTimer();
-                  }}
-                  className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                    activeLoginTab === 'staff'
-                      ? 'bg-emerald-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  ۱. کادر درمان
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveLoginTab('guardian');
-                    setLoginError(null);
-                    resetIdleTimer();
-                  }}
-                  className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                    activeLoginTab === 'guardian'
-                      ? 'bg-emerald-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  ۲. سرپرست
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveLoginTab('pet');
-                    setLoginError(null);
-                    resetIdleTimer();
-                  }}
-                  className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                    activeLoginTab === 'pet'
-                      ? 'bg-emerald-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  ۳. ورود پت
-                </button>
-              </div>
+              {/* 3-Route Navigation Tabs (only displayed once biometric login is enabled) */}
+              {biometricLoginEnabled && (
+                <div className="grid grid-cols-3 gap-1 bg-slate-900/90 p-1 rounded-2xl border border-white/10 mb-3.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveLoginTab('staff');
+                      setLoginError(null);
+                      resetIdleTimer();
+                    }}
+                    className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                      activeLoginTab === 'staff'
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    ۱. کادر درمان
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveLoginTab('guardian');
+                      setLoginError(null);
+                      resetIdleTimer();
+                    }}
+                    className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                      activeLoginTab === 'guardian'
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    ۲. سرپرست
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveLoginTab('pet');
+                      setLoginError(null);
+                      resetIdleTimer();
+                    }}
+                    className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                      activeLoginTab === 'pet'
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    ۳. ورود پت
+                  </button>
+                </div>
+              )}
 
               {loginError && (
                 <div
@@ -623,47 +665,50 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                 </div>
               )}
 
-              {/* PRIMARY PATH: Active Liveness Biometric Verification */}
-              <div className="mb-3.5 p-3 rounded-2xl bg-gradient-to-br from-emerald-950/70 via-slate-900/90 to-teal-950/70 border border-emerald-500/40 shadow-inner">
-                <div className="flex items-center justify-between text-xs font-black text-emerald-300 mb-1.5">
-                  <span className="flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                    <span>مسیر اصلی: احراز هویت بیومتریک زنده</span>
-                  </span>
-                  <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-full border border-emerald-500/30">
-                    فعال سرور
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-300 leading-relaxed mb-2.5">
-                  {activeLoginTab === 'staff'
-                    ? 'تشخیص چهره با ویدئوی ۲ تا ۴ ثانیه‌ای و چالش فعال تصادفی سرور (پلک/چرخش سر) جهت ممانعت از جعل.'
-                    : activeLoginTab === 'guardian'
-                    ? 'احراز هویت سرپرست با چهره زنده و چالش فعال سرور، یا ورود با Passkey سخت‌افزاری دستگاه.'
-                    : 'شناسایی پت توسط سرپرست یا پرسنل از روی نقش بینی سگ (Rhinarium) یا چهره گربه و تنفس زنده.'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsLivenessModalOpen(true);
-                    resetIdleTimer();
-                  }}
-                  className="w-full h-11 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-500 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs shadow-md shadow-emerald-950/60 flex items-center justify-center gap-2 transition-all cursor-pointer"
-                >
-                  <Camera className="w-4 h-4" />
-                  <span>
-                    {activeLoginTab === 'pet'
-                      ? 'فعال‌سازی دوربین و شناسایی بیومتریک پت'
-                      : 'ورود بیومتریک با تشخیص زنده بودن'}
-                  </span>
-                </button>
-              </div>
+              {/* Active Liveness Biometric Verification (hidden until enrollment rollout is ready & enabled) */}
+              {biometricLoginEnabled && (
+                <>
+                  <div className="mb-3.5 p-3 rounded-2xl bg-gradient-to-br from-emerald-950/70 via-slate-900/90 to-teal-950/70 border border-emerald-500/40 shadow-inner">
+                    <div className="flex items-center justify-between text-xs font-black text-emerald-300 mb-1.5">
+                      <span className="flex items-center gap-1.5">
+                        <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                        <span>مسیر اصلی: احراز هویت بیومتریک زنده</span>
+                      </span>
+                      <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-full border border-emerald-500/30">
+                        فعال سرور
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-relaxed mb-2.5">
+                      {activeLoginTab === 'staff'
+                        ? 'تشخیص چهره با ویدئوی ۲ تا ۴ ثانیه‌ای و چالش فعال تصادفی سرور (پلک/چرخش سر) جهت ممانعت از جعل.'
+                        : activeLoginTab === 'guardian'
+                        ? 'احراز هویت سرپرست با چهره زنده و چالش فعال سرور، یا ورود با Passkey سخت‌افزاری دستگاه.'
+                        : 'شناسایی پت توسط سرپرست یا پرسنل از روی نقش بینی سگ یا چهره گربه و تنفس زنده.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsLivenessModalOpen(true);
+                        resetIdleTimer();
+                      }}
+                      className="w-full h-11 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-500 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs shadow-md shadow-emerald-950/60 flex items-center justify-center gap-2 transition-all cursor-pointer"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>
+                        {activeLoginTab === 'pet'
+                          ? 'فعال‌سازی دوربین و شناسایی بیومتریک پت'
+                          : 'ورود بیومتریک با تشخیص زنده بودن'}
+                      </span>
+                    </button>
+                  </div>
 
-              {/* FALLBACK PATH: Username & Password Form */}
-              <div className="text-[11px] font-bold text-slate-400 flex items-center gap-2 mb-2">
-                <div className="h-px bg-white/10 flex-1" />
-                <span>مسیر جایگزین: ورود با کلمه عبور</span>
-                <div className="h-px bg-white/10 flex-1" />
-              </div>
+                  <div className="text-[11px] font-bold text-slate-400 flex items-center gap-2 mb-2">
+                    <div className="h-px bg-white/10 flex-1" />
+                    <span>مسیر جایگزین: ورود با کلمه عبور</span>
+                    <div className="h-px bg-white/10 flex-1" />
+                  </div>
+                </>
+              )}
 
               <form onSubmit={handleLoginSubmit} className="space-y-3" noValidate>
                 <div>
@@ -858,19 +903,21 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
         </div>
       )}
 
-      {/* Active Liveness Biometric Modal for 3-route entry */}
-      <ActiveLivenessBiometricModal
-        isOpen={isLivenessModalOpen}
-        onClose={() => setIsLivenessModalOpen(false)}
-        targetRole={activeLoginTab}
-        onLoginSuccess={(user, token) => {
-          onLoginSuccess(user, token);
-        }}
-        onFallbackToPassword={(suggested) => {
-          if (suggested) setUsername(suggested);
-          setIsCardExpanded(true);
-        }}
-      />
+      {/* Active Liveness Biometric Modal for 3-route entry (mounted only when enabled) */}
+      {biometricLoginEnabled && (
+        <ActiveLivenessBiometricModal
+          isOpen={isLivenessModalOpen}
+          onClose={() => setIsLivenessModalOpen(false)}
+          targetRole={activeLoginTab}
+          onLoginSuccess={(user, token) => {
+            onLoginSuccess(user, token);
+          }}
+          onFallbackToPassword={(suggested) => {
+            if (suggested) setUsername(suggested);
+            setIsCardExpanded(true);
+          }}
+        />
+      )}
     </main>
   );
 };

@@ -80,6 +80,8 @@ export const PetCentricPortal: React.FC<PetCentricPortalProps> = ({
   // Dual-Layer Biometric (Passkey / Pet) + OCR State
   const [dualPolicy, setDualPolicy] = useState<DualBiometricOcrPolicy>(DEFAULT_DUAL_BIOMETRIC_OCR_POLICY);
   const [isDualModalOpen, setIsDualModalOpen] = useState(false);
+  const [isDualEnrollOnly, setIsDualEnrollOnly] = useState(false);
+  const [petBioEnrolled, setPetBioEnrolled] = useState(false);
   const [dualModalWorkflow, setDualModalWorkflow] = useState<'guardian_portal' | 'guardian_transfer'>('guardian_portal');
   const [elevatedToken, setElevatedToken] = useState<string>('');
   const [elevatedVerifiedAt, setElevatedVerifiedAt] = useState<string>('');
@@ -92,6 +94,21 @@ export const PetCentricPortal: React.FC<PetCentricPortalProps> = ({
       })
       .catch(() => undefined);
   }, []);
+
+  React.useEffect(() => {
+    if (!activePet?.id) {
+      setPetBioEnrolled(false);
+      return;
+    }
+    apiClient
+      .getDualVerifyStatus(activePet.id)
+      .then((res) => {
+        if (res?.success) {
+          setPetBioEnrolled((res.petTemplates || []).length > 0);
+        }
+      })
+      .catch(() => undefined);
+  }, [activePet?.id]);
 
   const togglePetAudio = () => {
     if (!petAudioRef.current) return;
@@ -259,10 +276,28 @@ export const PetCentricPortal: React.FC<PetCentricPortalProps> = ({
             </div>
 
             <div className="flex flex-col items-stretch sm:items-end gap-2.5 w-full md:w-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsDualEnrollOnly(true);
+                  setDualModalWorkflow('guardian_portal');
+                  setIsDualModalOpen(true);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-[#243522] hover:bg-emerald-700/80 border border-emerald-500/40 text-xs font-bold text-emerald-200 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Camera className="w-4 h-4 text-emerald-300" />
+                <span>
+                  {petBioEnrolled
+                    ? 'الگوی بیومتریک پت ثبت‌شده ✓ (اسکن مجدد)'
+                    : 'معرفی و اسکن بیومتریک پت در پروفایل'}
+                </span>
+              </button>
+
               {dualPolicy.enabledInGuardianPortal && (
                 <button
                   type="button"
                   onClick={() => {
+                    setIsDualEnrollOnly(false);
                     setDualModalWorkflow('guardian_portal');
                     setIsDualModalOpen(true);
                   }}
@@ -474,6 +509,7 @@ export const PetCentricPortal: React.FC<PetCentricPortalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    setIsDualEnrollOnly(false);
                     setDualModalWorkflow('guardian_transfer');
                     setIsDualModalOpen(true);
                   }}
@@ -607,11 +643,16 @@ export const PetCentricPortal: React.FC<PetCentricPortalProps> = ({
 
       <DualLayerBiometricOcrModal
         isOpen={isDualModalOpen}
-        onClose={() => setIsDualModalOpen(false)}
+        onClose={() => {
+          setIsDualModalOpen(false);
+          setIsDualEnrollOnly(false);
+        }}
         workflow={dualModalWorkflow}
         targetPet={activePet as Pet}
         policy={dualPolicy}
-        canEnrollBiometric={false}
+        canEnrollBiometric={true}
+        enrollOnly={isDualEnrollOnly}
+        onEnrolled={() => setPetBioEnrolled(true)}
         onVerifiedMatch={(res) => {
           if (res.elevatedVerificationToken) {
             setElevatedToken(res.elevatedVerificationToken);
@@ -622,6 +663,7 @@ export const PetCentricPortal: React.FC<PetCentricPortalProps> = ({
             new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })
           );
           setIsDualModalOpen(false);
+          setIsDualEnrollOnly(false);
         }}
       />
     </div>

@@ -70,7 +70,7 @@ export const DeploymentTopologySwitcher: React.FC<DeploymentTopologySwitcherProp
       const res = await fetch('/api/system/deployment-mode');
       const data = await res.json();
       if (data.success && data.config) {
-        setConfig(data.config);
+        setConfig((prev) => ({ ...prev, ...data.config }));
       }
     } catch (err) {
       console.warn('Using local fallback deployment config', err);
@@ -390,7 +390,7 @@ export const DeploymentTopologySwitcher: React.FC<DeploymentTopologySwitcherProp
             </label>
             <input
               type="text"
-              value={config.serverIp}
+              value={config.serverIp ?? ''}
               onChange={e => {
                 setConfig({ ...config, serverIp: e.target.value });
                 setIsDirty(true);
@@ -409,7 +409,7 @@ export const DeploymentTopologySwitcher: React.FC<DeploymentTopologySwitcherProp
             </label>
             <input
               type="text"
-              value={config.domain}
+              value={config.domain ?? ''}
               onChange={e => {
                 setConfig({ ...config, domain: e.target.value });
                 setIsDirty(true);
@@ -428,7 +428,7 @@ export const DeploymentTopologySwitcher: React.FC<DeploymentTopologySwitcherProp
             </label>
             <input
               type="number"
-              value={config.port}
+              value={config.port ?? 3000}
               onChange={e => {
                 setConfig({ ...config, port: Number(e.target.value) });
                 setIsDirty(true);
@@ -445,7 +445,7 @@ export const DeploymentTopologySwitcher: React.FC<DeploymentTopologySwitcherProp
               <span className="text-[10px] text-slate-400 font-normal">پایداری داده</span>
             </label>
             <select
-              value={config.databaseType}
+              value={config.databaseType ?? 'embedded_json'}
               onChange={e => {
                 setConfig({ ...config, databaseType: e.target.value as any });
                 setIsDirty(true);
@@ -466,7 +466,7 @@ export const DeploymentTopologySwitcher: React.FC<DeploymentTopologySwitcherProp
             </label>
             <input
               type="text"
-              value={config.postgresUri}
+              value={config.postgresUri ?? ''}
               onChange={e => {
                 setConfig({ ...config, postgresUri: e.target.value });
                 setIsDirty(true);

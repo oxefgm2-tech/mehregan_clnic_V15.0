@@ -204,7 +204,7 @@ export const SeniorManagerPanel: React.FC<SeniorManagerPanelProps> = ({
               className="md:col-span-2 text-xs px-3 py-2.5 rounded-xl border border-gray-200 bg-gray-50 focus:outline-hidden font-medium"
             >
               <option value="clinical">درمان و ویزیت</option>
-              <option value="surgery">جراحی و بیهوشی</option>
+              <option value="surgery">جراحی و اتاق عمل</option>
               <option value="reception">پذیرش و نوبت</option>
               <option value="cashier">صندوق و مالی</option>
               <option value="grooming">آرایشگاه</option>

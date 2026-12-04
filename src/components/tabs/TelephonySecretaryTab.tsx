@@ -43,6 +43,7 @@ import {
   ListFilter,
   Download,
   Folder,
+  AlertCircle,
 } from 'lucide-react';
 import {
   DialUpModemDevice,
@@ -52,19 +53,27 @@ import {
   Pet,
   Appointment,
   StructuredOrderItem,
-  StructuredOrderData,
 } from '../../types';
 import {
   INITIAL_MODEMS,
   INITIAL_IVR_CONFIG,
   INITIAL_TELEPHONY_CALLS,
-  MODEM_AT_COMMANDS,
 } from '../../services/telephonyModemService';
-import {
-  generateBaleClinicInfo,
-  generateBaleWorkingHours,
-  generateBaleMenuConfig,
-} from '../../services/baleBotSyncService';
+import { clinicFetch } from '../../services/apiClient';
+
+interface BaleLiveStatus {
+  hasToken: boolean;
+  tokenMasked: string | null;
+  mode: 'off' | 'polling' | 'webhook';
+  online: boolean;
+  statusLabel: string;
+  botUsername: string | null;
+  botDisplayName: string | null;
+  botUrl: string | null;
+  webhookUrl: string;
+  lastCheckedAt: string | null;
+  lastError: string | null;
+}
 
 interface TelephonySecretaryTabProps {
   pets: Pet[];
@@ -128,16 +137,22 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
 }) => {
   const [activeQueue, setActiveQueue] = useState<TelephonyQueueType | 'all' | 'settings' | 'bale_bot' | 'batch_review'>('surgery_appointment');
   const [modems, setModems] = useState<DialUpModemDevice[]>(INITIAL_MODEMS);
+  const [daemonOnline, setDaemonOnline] = useState(false);
+  const [modemDiagnostic, setModemDiagnostic] = useState<string>(
+    'هیچ مودم صوتی متصل یا سرویس مخابرات ویندوزی (Daemon) شناسایی نشد.'
+  );
   const [ivrConfig, setIvrConfig] = useState<TelephonyIvrConfig>(INITIAL_IVR_CONFIG);
   const [calls, setCalls] = useState<TelephonyCallRecord[]>(INITIAL_TELEPHONY_CALLS);
   const [isLoading, setIsLoading] = useState(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
-  // Audio Playback simulation
+  // Audio Playback (real recordings only)
   const [playingCallId, setPlayingCallId] = useState<string | null>(null);
   const [playbackProgress, setPlaybackProgress] = useState<number>(0);
+  const audioElemRef = React.useRef<HTMLAudioElement | null>(null);
+  const audioObjectUrlRef = React.useRef<string | null>(null);
 
-  // Live call simulator modal state
+  // Manual phone call test modal state
   const [isSimulatorOpen, setIsSimulatorOpen] = useState(false);
   const [simPhone, setSimPhone] = useState('09133115509');
   const [simKey, setSimKey] = useState<'1' | '2' | '3'>('2');
@@ -155,6 +170,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
   const [isPetShopModalOpen, setIsPetShopModalOpen] = useState(false);
   const [activePetShopCall, setActivePetShopCall] = useState<TelephonyCallRecord | null>(null);
   const [isAiStructuring, setIsAiStructuring] = useState(false);
+  const [orderExtractError, setOrderExtractError] = useState<string | null>(null);
   const [orderItems, setOrderItems] = useState<StructuredOrderItem[]>([]);
   const [recipientName, setRecipientName] = useState('');
   const [recipientPhone, setRecipientPhone] = useState('');
@@ -166,38 +182,79 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
   const [selectedCallIds, setSelectedCallIds] = useState<string[]>([]);
   const [isBatchReviewing, setIsBatchReviewing] = useState(false);
 
-  // Bale Bot Modal / Config Viewer State
+  // Bale Bot Live Status & Config State
+  const [baleStatus, setBaleStatus] = useState<BaleLiveStatus | null>(null);
+  const [baleFormToken, setBaleFormToken] = useState('');
+  const [baleFormMode, setBaleFormMode] = useState<'off' | 'polling' | 'webhook'>('off');
+  const [baleFormWebhookUrl, setBaleFormWebhookUrl] = useState('');
+  const [baleFormWebhookSecret, setBaleFormWebhookSecret] = useState('');
+  const [isSavingBale, setIsSavingBale] = useState(false);
+  const [isRefreshingBale, setIsRefreshingBale] = useState(false);
+  const [baleConfigError, setBaleConfigError] = useState<string | null>(null);
+  const [baleTestChatId, setBaleTestChatId] = useState('');
+  const [baleTestText, setBaleTestText] = useState('');
+  const [isSendingBaleTest, setIsSendingBaleTest] = useState(false);
+
+  // Bale Bot Config JSON Viewer State
   const [baleConfigModal, setBaleConfigModal] = useState<{ open: boolean; title: string; json: string }>({
     open: false,
     title: '',
     json: '',
   });
-  const [baleSimName, setBaleSimName] = useState('سرپرست لئو (بله)');
-  const [baleSimPhone, setBaleSimPhone] = useState('09132224455');
-  const [baleSimMsg, setBaleSimMsg] = useState('درخواست رزرو نوبت واکسیناسیون و صدور شناسنامه بین‌المللی');
+  const [baleSimName, setBaleSimName] = useState('');
+  const [baleSimPhone, setBaleSimPhone] = useState('');
+  const [baleSimMsg, setBaleSimMsg] = useState('');
   const [isSendingBaleWebhook, setIsSendingBaleWebhook] = useState(false);
 
-  // Fetch live calls and modems from API on mount
+  const fetchBaleStatus = async (refresh = false) => {
+    if (refresh) setIsRefreshingBale(true);
+    try {
+      const res = await clinicFetch(`/api/bale/status${refresh ? '?refresh=1' : ''}`);
+      const data = await res.json();
+      if (data?.success) {
+        setBaleStatus(data);
+        setBaleFormMode(data.mode || 'off');
+        if (data.webhookUrl) setBaleFormWebhookUrl(data.webhookUrl);
+      }
+    } catch {
+      // Keep offline fallback state
+    } finally {
+      if (refresh) setIsRefreshingBale(false);
+    }
+  };
+
+  // Fetch live calls, modems, IVR config, and Bale Bot status from API on mount
   const fetchTelephonyData = async () => {
     setIsLoading(true);
     try {
-      const [callsRes, modemsRes, configRes] = await Promise.all([
-        fetch('/api/telephony/calls').then((r) => r.json()).catch(() => null),
-        fetch('/api/telephony/modems').then((r) => r.json()).catch(() => null),
-        fetch('/api/telephony/config').then((r) => r.json()).catch(() => null),
+      const [callsRes, modemsRes, configRes, baleRes] = await Promise.all([
+        clinicFetch('/api/telephony/calls').then((r) => r.json()).catch(() => null),
+        clinicFetch('/api/telephony/modems').then((r) => r.json()).catch(() => null),
+        clinicFetch('/api/telephony/config').then((r) => r.json()).catch(() => null),
+        clinicFetch('/api/bale/status').then((r) => r.json()).catch(() => null),
       ]);
 
       if (callsRes?.success && Array.isArray(callsRes.calls)) {
         setCalls(callsRes.calls);
       }
-      if (modemsRes?.success && Array.isArray(modemsRes.modems)) {
-        setModems(modemsRes.modems);
+      if (modemsRes?.success) {
+        setModems(Array.isArray(modemsRes.modems) ? modemsRes.modems : []);
+        setDaemonOnline(Boolean(modemsRes.daemonOnline));
+        setModemDiagnostic(
+          modemsRes.diagnostic ||
+            'هیچ مودم صوتی متصل یا سرویس مخابرات ویندوزی (Daemon) شناسایی نشد.'
+        );
       }
       if (configRes?.success && configRes.config) {
-        setIvrConfig(configRes.config);
+        setIvrConfig((prev) => ({ ...prev, ...configRes.config }));
+      }
+      if (baleRes?.success) {
+        setBaleStatus(baleRes);
+        setBaleFormMode(baleRes.mode || 'off');
+        if (baleRes.webhookUrl) setBaleFormWebhookUrl(baleRes.webhookUrl);
       }
     } catch {
-      // Keep initial
+      // Preserve current state
     } finally {
       setIsLoading(false);
     }
@@ -205,61 +262,97 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
 
   useEffect(() => {
     fetchTelephonyData();
+    return () => {
+      if (audioElemRef.current) {
+        audioElemRef.current.pause();
+      }
+      if (audioObjectUrlRef.current) {
+        URL.revokeObjectURL(audioObjectUrlRef.current);
+      }
+    };
   }, []);
 
-  // Audio Playback Timer
-  useEffect(() => {
-    let interval: any;
-    if (playingCallId) {
-      playTelephoneAudioTone('beep');
-      interval = setInterval(() => {
-        setPlaybackProgress((prev) => {
-          if (prev >= 100) {
-            setPlayingCallId(null);
-            return 0;
-          }
-          return prev + 5;
-        });
-      }, 300);
-    } else {
-      setPlaybackProgress(0);
+  const stopActiveAudio = () => {
+    if (audioElemRef.current) {
+      audioElemRef.current.pause();
+      audioElemRef.current = null;
     }
-    return () => clearInterval(interval);
-  }, [playingCallId]);
+    if (audioObjectUrlRef.current) {
+      URL.revokeObjectURL(audioObjectUrlRef.current);
+      audioObjectUrlRef.current = null;
+    }
+    setPlayingCallId(null);
+    setPlaybackProgress(0);
+  };
 
-  const audioElemRef = React.useRef<HTMLAudioElement | null>(null);
-
-  const handleTogglePlayAudio = (callId: string, audioUrl?: string) => {
+  const handleTogglePlayAudio = async (callId: string, audioUrl?: string) => {
     if (playingCallId === callId) {
-      if (audioElemRef.current) {
-        audioElemRef.current.pause();
+      stopActiveAudio();
+      return;
+    }
+    stopActiveAudio();
+
+    if (!audioUrl) {
+      showNotification('فایل صوتی ضبط‌شده برای این تماس در سرور موجود نیست.');
+      return;
+    }
+
+    try {
+      const res = await clinicFetch(audioUrl);
+      if (!res.ok) {
+        showNotification(`دریافت فایل صوتی از سرور ناموفق بود (HTTP ${res.status}).`);
+        return;
       }
-      setPlayingCallId(null);
-    } else {
-      if (audioElemRef.current) {
-        audioElemRef.current.pause();
-      }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      audioObjectUrlRef.current = objUrl;
+
+      const audio = new Audio(objUrl);
+      audioElemRef.current = audio;
       setPlayingCallId(callId);
       setPlaybackProgress(0);
 
-      if (audioUrl) {
-        const audio = new Audio(audioUrl);
-        audioElemRef.current = audio;
-        audio.ontimeupdate = () => {
-          if (audio.duration) {
-            setPlaybackProgress((audio.currentTime / audio.duration) * 100);
-          }
-        };
-        audio.onended = () => {
-          setPlayingCallId(null);
-          setPlaybackProgress(0);
-        };
-        audio.play().catch(() => {
-          playTelephoneAudioTone('beep');
-        });
-      } else {
-        playTelephoneAudioTone('beep');
+      audio.ontimeupdate = () => {
+        if (audio.duration && Number.isFinite(audio.duration)) {
+          setPlaybackProgress((audio.currentTime / audio.duration) * 100);
+        }
+      };
+      audio.onended = () => {
+        stopActiveAudio();
+      };
+      audio.onerror = () => {
+        stopActiveAudio();
+        showNotification('پخش فایل صوتی توسط مرورگر امکان‌پذیر نشد.');
+      };
+      await audio.play();
+    } catch {
+      stopActiveAudio();
+      showNotification('خطا در دریافت یا پخش فایل صوتی ضبط‌شده.');
+    }
+  };
+
+  const handleDownloadAudio = async (call: TelephonyCallRecord) => {
+    if (!call.audioRecordingUrl) {
+      showNotification('فایل صوتی برای دانلود موجود نیست.');
+      return;
+    }
+    try {
+      const res = await clinicFetch(call.audioRecordingUrl);
+      if (!res.ok) {
+        showNotification(`دانلود فایل صوتی ناموفق بود (HTTP ${res.status}).`);
+        return;
       }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objUrl;
+      link.download = `recording_${call.callerId}.wav`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+    } catch {
+      showNotification('خطا در دانلود فایل صوتی.');
     }
   };
 
@@ -271,7 +364,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
   // Convert call voicemail to clinic appointment
   const handleConvertToAppointment = async (call: TelephonyCallRecord) => {
     try {
-      const res = await fetch(`/api/telephony/calls/${call.id}/convert-to-appointment`, {
+      const res = await clinicFetch(`/api/telephony/calls/${call.id}/convert-to-appointment`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -281,7 +374,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
         }),
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         showNotification(`نوبت با موفقیت در صف پذیرش کلینیک ثبت شد. (${data.appointment.queueCode})`);
         onAddAppointment({
           petId: 'pet-telephony-temp',
@@ -309,6 +402,8 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
             c.id === call.id ? { ...c, status: 'converted_to_appointment', convertedEntityId: data.appointment.id } : c
           )
         );
+      } else {
+        showNotification(data.error || 'خطا در تبدیل نوبت به سامانه پذیرش');
       }
     } catch {
       showNotification('خطا در تبدیل نوبت به سامانه پذیرش');
@@ -319,20 +414,24 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
   const handleOpenPetShopOrderModal = async (call: TelephonyCallRecord) => {
     setActivePetShopCall(call);
     setIsPetShopModalOpen(true);
+    setOrderExtractError(null);
     setRecipientName(call.callerName || `مشتری تلفنی ${call.callerId}`);
     setRecipientPhone(call.callerId);
     setDeliveryMethod('courier_snapp');
 
     if (call.structuredOrderData && call.structuredOrderData.items?.length > 0) {
       setOrderItems(call.structuredOrderData.items);
-      setShippingAddress(call.structuredOrderData.shippingAddress || 'اصفهان (تماس تلفنی جهت اخذ لوکیشن)');
+      setShippingAddress(call.structuredOrderData.shippingAddress || '');
       return;
     }
 
-    // Call AI / NLP structuring endpoint
+    setOrderItems([]);
+    setShippingAddress('');
+
+    // Call AI / Catalog structuring endpoint
     setIsAiStructuring(true);
     try {
-      const res = await fetch('/api/telephony/ai-structure-transcript', {
+      const res = await clinicFetch('/api/telephony/ai-structure-transcript', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -342,22 +441,21 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
         }),
       });
       const data = await res.json();
-      if (data.success && data.structuredData) {
+      if (res.ok && data.success && data.structuredData) {
         setOrderItems(data.structuredData.items || []);
-        setShippingAddress(data.structuredData.shippingAddress || 'اصفهان، خیابان توحید یا اطراف کلینیک');
+        setShippingAddress(data.structuredData.shippingAddress || '');
         if (data.structuredData.recipientName) setRecipientName(data.structuredData.recipientName);
         if (data.structuredData.deliveryMethod) setDeliveryMethod(data.structuredData.deliveryMethod);
       } else {
-        setOrderItems([
-          { name: 'اقلام سفارش داده شده در پیام صوتی', quantity: 1, unitPrice: 350000 },
-        ]);
-        setShippingAddress('اصفهان (هماهنگی با پیک)');
+        setOrderItems([]);
+        setOrderExtractError(
+          data.error ||
+            'استخراج خودکار اقلام از متن صوت انجام نشد. لطفاً اقلام سفارش را به‌صورت دستی اضافه کنید.'
+        );
       }
     } catch {
-      setOrderItems([
-        { name: 'اقلام سفارش داده شده در پیام صوتی', quantity: 1, unitPrice: 350000 },
-      ]);
-      setShippingAddress('اصفهان (هماهنگی با پیک)');
+      setOrderItems([]);
+      setOrderExtractError('ارتباط با سرور جهت استخراج اقلام برقرار نشد؛ لطفاً اقلام را دستی اضافه کنید.');
     } finally {
       setIsAiStructuring(false);
     }
@@ -372,7 +470,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
         (sum, it) => sum + (Number(it.unitPrice) || 0) * (Number(it.quantity) || 1),
         0
       );
-      const res = await fetch(`/api/telephony/calls/${activePetShopCall.id}/convert-to-petshop-order`, {
+      const res = await clinicFetch(`/api/telephony/calls/${activePetShopCall.id}/convert-to-petshop-order`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -385,7 +483,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
         }),
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         showNotification(data.message || 'سفارش پت‌شاپ با موفقیت در سیستم مالی و کارتابل پرسنل ثبت شد.');
         setCalls((prev) =>
           prev.map((c) =>
@@ -437,7 +535,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
     if (selectedCallIds.length === 0) return;
     setIsBatchReviewing(true);
     try {
-      const res = await fetch('/api/telephony/calls/batch-review', {
+      const res = await clinicFetch('/api/telephony/calls/batch-review', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -446,7 +544,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
         }),
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         showNotification(data.message || `${selectedCallIds.length} تماس با موفقیت تایید و بررسی شدند.`);
         setCalls((prev) =>
           prev.map((c) =>
@@ -454,6 +552,8 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
           )
         );
         setSelectedCallIds([]);
+      } else {
+        showNotification(data.error || 'خطا در بررسی دسته‌جمعی تماس‌ها');
       }
     } catch {
       showNotification('خطا در بررسی دسته‌جمعی تماس‌ها');
@@ -465,11 +565,15 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
   // Save staff notes
   const handleSaveNotes = async (callId: string) => {
     try {
-      await fetch(`/api/telephony/calls/${callId}`, {
+      const res = await clinicFetch(`/api/telephony/calls/${callId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ staffNotes: noteText }),
       });
+      if (!res.ok) {
+        showNotification('خطا در ذخیره یادداشت');
+        return;
+      }
       setCalls((prev) => prev.map((c) => (c.id === callId ? { ...c, staffNotes: noteText } : c)));
       setEditingNotesId(null);
       showNotification('یادداشت منشی با موفقیت ذخیره شد.');
@@ -478,12 +582,12 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
     }
   };
 
-  // Run simulator
+  // Manual phone call test entry (recorded explicitly as manual test without fake audio)
   const handleRunSimulator = async () => {
     setIsSimulating(true);
     playTelephoneAudioTone('dtmf');
     try {
-      const res = await fetch('/api/telephony/simulate-call', {
+      const res = await clinicFetch('/api/telephony/simulate-call', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -493,51 +597,121 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
         }),
       });
       const data = await res.json();
-      if (data.success && data.call) {
+      if (res.ok && data.success && data.call) {
         setCalls((prev) => [data.call, ...prev]);
-        showNotification('تماس صوتی ورودی با موفقیت شبیه‌سازی و در صف مربوطه قرار گرفت.');
+        showNotification('رکورد تست دستی صف تماس ثبت شد.');
         setIsSimulatorOpen(false);
+      } else {
+        showNotification(data.error || 'ثبت آزمایشی ناموفق بود.');
       }
     } catch {
-      showNotification('خطا در شبیه‌سازی تماس');
+      showNotification('خطا در ثبت تست دستی تماس');
     } finally {
       setIsSimulating(false);
     }
   };
 
-  // Send SMS follow-up with Bale Bot Link
+  // Send SMS follow-up with Neshan map (+ verified Bale link if online)
   const handleSendBaleSms = async (phone: string) => {
     try {
-      const res = await fetch('/api/sms/send-direct', {
+      const baleLine =
+        baleStatus?.online && baleStatus.botUrl
+          ? `لینک نوبت‌دهی آنلاین در بازوی بله:\n${baleStatus.botUrl}\n`
+          : '';
+      const res = await clinicFetch('/api/sms/send-direct', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           recipients: [phone],
-          message: `کلینیک تخصصی دامپزشکی مهرگان اصفهان\nلینک نوبت‌دهی آنلاین در بازوی بله:\nhttps://ble.ir/mehreganpetclinic_bot\nمسیریابی نشان:\nhttps://nshn.ir/32_bZnCYQxaMFQ\nتلفن اورژانس: 093021820044`,
+          message: `کلینیک تخصصی دامپزشکی مهرگان اصفهان\n${baleLine}مسیریابی نشان:\nhttps://nshn.ir/32_bZnCYQxaMFQ\nتلفن اورژانس: 093021820044`,
         }),
       });
       const data = await res.json();
-      if (data.success) {
-        showNotification(`پیامک حاوی لینک بله و موقعیت نشان به ${phone} ارسال شد.`);
+      if (res.ok && data.success) {
+        showNotification(`پیامک واقعی به شماره ${phone} ارسال شد.`);
       } else {
-        showNotification('خطا در ارسال پیامک');
+        showNotification(data.error || 'ارسال پیامک ناموفق بود (تنظیمات درگاه پیامک را بررسی کنید).');
       }
     } catch {
       showNotification('ارتباط با وب‌سرویس پیامک برقرار نشد.');
     }
   };
 
-  // Simulate incoming Bale Bot Webhook
-  const handleSimulateBaleWebhook = async () => {
-    if (!baleSimMsg) return;
-    setIsSendingBaleWebhook(true);
+  // Save real Bale Bot configuration & verify against tapi.bale.ai
+  const handleSaveBaleConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingBale(true);
+    setBaleConfigError(null);
     try {
-      const res = await fetch('/api/bale/webhook/appointment', {
+      const res = await clinicFetch('/api/bale/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          baleUserId: 12345678,
-          baleUsername: 'leo_owner',
+          botToken: baleFormToken.trim() || undefined,
+          mode: baleFormMode,
+          webhookUrl: baleFormMode === 'webhook' ? baleFormWebhookUrl.trim() : '',
+          webhookSecret: baleFormMode === 'webhook' ? baleFormWebhookSecret.trim() : '',
+        }),
+      });
+      const data = await res.json();
+      await fetchBaleStatus(false);
+      if (res.ok && data.success) {
+        setBaleFormToken('');
+        showNotification(data.message || 'تنظیمات ربات بله ذخیره و بررسی شد.');
+      } else {
+        setBaleConfigError(data.error || 'اتصال و تایید ربات بله در سرور tapi.bale.ai ناموفق بود.');
+      }
+    } catch {
+      setBaleConfigError('خطا در برقراری ارتباط با سرور برای ذخیره تنظیمات ربات بله.');
+    } finally {
+      setIsSavingBale(false);
+    }
+  };
+
+  // Send real test message via Bale Bot API
+  const handleSendBaleTestMessage = async () => {
+    if (!baleTestChatId.trim()) {
+      setBaleConfigError('شناسه چت مقصد (chatId) در پیام‌رسان بله را وارد کنید.');
+      return;
+    }
+    setIsSendingBaleTest(true);
+    setBaleConfigError(null);
+    try {
+      const res = await clinicFetch('/api/bale/test-message', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chatId: baleTestChatId.trim(),
+          text: baleTestText.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        showNotification(data.message || 'پیام آزمایشی از طریق ربات بله ارسال شد.');
+      } else {
+        setBaleConfigError(data.error || 'ارسال پیام آزمایشی به بله ناموفق بود.');
+      }
+    } catch {
+      setBaleConfigError('ارتباط با سرور برای ارسال پیام آزمایشی برقرار نشد.');
+    } finally {
+      setIsSendingBaleTest(false);
+    }
+  };
+
+  // Test appointment webhook handler
+  const handleSimulateBaleWebhook = async () => {
+    if (!baleSimMsg.trim()) {
+      setBaleConfigError('متن درخواست نوبت الزامی است.');
+      return;
+    }
+    setIsSendingBaleWebhook(true);
+    try {
+      const res = await clinicFetch('/api/bale/webhook/appointment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baleUserId: '',
+          baleUsername: '',
           baleName: baleSimName,
           ownerName: baleSimName,
           ownerPhone: baleSimPhone,
@@ -545,11 +719,11 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
         }),
       });
       const data = await res.json();
-      if (data.success) {
-        showNotification(`درخواست از بازوی بله دریافت شد و با کد نوبت ${data.queueCode} در پذیرش ثبت گردید.`);
+      if (res.ok && data.success) {
+        showNotification(`درخواست نوبت بله با کد ${data.queueCode} در پذیرش ثبت گردید.`);
         fetchTelephonyData();
       } else {
-        showNotification(data.error || 'خطا در ثبت وب‌هوک بله');
+        showNotification(data.error || 'خطا در ثبت درخواست پذیرش بله');
       }
     } catch {
       showNotification('ارتباط با وب‌هوک بله برقرار نشد.');
@@ -639,12 +813,23 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
           <div className="bg-[#FBFBFA] p-3 rounded-2xl border border-[#EEF1E9]">
             <div className="flex items-center justify-between text-xs text-[#6B7F67] mb-1">
               <span>وضعیت سخت‌افزار مودم:</span>
-              <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                فعال و آنلاین
-              </span>
+              {daemonOnline && modems.length > 0 ? (
+                <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  فعال و آنلاین
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-rose-700 font-bold">
+                  <span className="w-2 h-2 rounded-full bg-rose-500" />
+                  آفلاین / متصل نیست
+                </span>
+              )}
             </div>
-            <span className="font-mono text-xs font-bold text-[#2D3A27]">{ivrConfig.selectedModemPort} (V.92 Voice)</span>
+            <span className="font-mono text-xs font-bold text-[#2D3A27] truncate block">
+              {modems.length > 0
+                ? `${ivrConfig.selectedModemPort || modems[0].port} (${modems[0].modelName})`
+                : 'بدون مودم متصل'}
+            </span>
           </div>
 
           <div className="bg-[#FBFBFA] p-3 rounded-2xl border border-[#EEF1E9]">
@@ -666,10 +851,22 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
           <div className="bg-[#FBFBFA] p-3 rounded-2xl border border-[#EEF1E9]">
             <div className="flex items-center justify-between text-xs text-[#6B7F67] mb-1">
               <span>بازوی پیام‌رسان بله:</span>
-              <Bot className="w-3.5 h-3.5 text-teal-600" />
+              {baleStatus?.online ? (
+                <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  آنلاین و فعال
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-slate-600 font-bold">
+                  <span className="w-2 h-2 rounded-full bg-slate-400" />
+                  خاموش / آفلاین
+                </span>
+              )}
             </div>
-            <span className="text-xs font-bold text-teal-800">
-              متصل به @mehreganpetclinic_bot
+            <span className={`text-xs font-bold truncate block ${baleStatus?.online ? 'text-teal-800 font-mono' : 'text-slate-500'}`}>
+              {baleStatus?.online && baleStatus.botUsername
+                ? `@${baleStatus.botUsername}`
+                : 'تنظیم و تایید نشده'}
             </span>
           </div>
         </div>
@@ -774,52 +971,213 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
 
       {/* Main Content Area */}
       {activeQueue === 'bale_bot' ? (
-        /* Bale Bot Integration & Webhook Simulator Tab */
+        /* Real Bale Bot Integration Tab */
         <div className="space-y-6">
-          <div className="bg-white rounded-3xl p-6 border border-[#E6E9DF] shadow-xs">
+          <div className="bg-white rounded-3xl p-6 border border-[#E6E9DF] shadow-xs space-y-6">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#EEF1E9] pb-4">
               <div>
                 <h2 className="text-base font-black text-[#2D3A27] flex items-center gap-2">
                   <Bot className="w-5 h-5 text-teal-600" />
-                  اتصال یکپارچه بازوی پیام‌رسان بله (Bale Bot Integration)
+                  مدیریت و پیکربندی واقعی بازوی پیام‌رسان بله (Bale Bot API)
                 </h2>
                 <p className="text-xs text-[#5C7457] mt-1">
-                  پیکربندی رسمی بات بله جهت ارائه نشانی، ساعات کاری، لیست تعرفه‌ها و ثبت خودکار درخواست نوبت در سیستم پذیرش
+                  تا زمانی که توکن ربات از BotFather دریافت، ثبت و در سرور بله تایید نشود، وضعیت ربات به صورت «خاموش / آفلاین» نمایش داده می‌شود.
                 </p>
               </div>
 
-              <a
-                href="https://ble.ir/mehreganpetclinic_bot"
-                target="_blank"
-                rel="noreferrer"
-                className="bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs px-4 py-2.5 rounded-2xl flex items-center gap-2 transition-all shadow-xs shrink-0"
-              >
-                <span>مشاهده بازوی بله در پیام‌رسان</span>
-                <ExternalLink className="w-4 h-4" />
-              </a>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => fetchBaleStatus(true)}
+                  disabled={isRefreshingBale}
+                  className="bg-white hover:bg-[#F2F5EE] text-[#2D3A27] border border-[#D0DAC7] font-bold text-xs px-3.5 py-2 rounded-2xl flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingBale ? 'animate-spin' : ''}`} />
+                  <span>بررسی زنده وضعیت بله</span>
+                </button>
+
+                {baleStatus?.online && baleStatus.botUrl ? (
+                  <a
+                    href={baleStatus.botUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs px-4 py-2 rounded-2xl flex items-center gap-2 transition-all shadow-xs"
+                  >
+                    <span>باز کردن @{baleStatus.botUsername}</span>
+                    <ExternalLink className="w-4 h-4" />
+                  </a>
+                ) : (
+                  <span className="bg-slate-100 text-slate-600 border border-slate-200 font-bold text-xs px-3.5 py-2 rounded-2xl">
+                    وضعیت: خاموش / آفلاین
+                  </span>
+                )}
+              </div>
             </div>
 
+            {/* Live Verification Banner */}
+            <div
+              className={`p-4 rounded-2xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                baleStatus?.online
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                  : 'bg-amber-50 border-amber-200 text-amber-950'
+              }`}
+            >
+              <div className="space-y-1">
+                <div className="font-black flex items-center gap-2">
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full ${
+                      baleStatus?.online ? 'bg-emerald-600 animate-pulse' : 'bg-rose-500'
+                    }`}
+                  />
+                  <span>
+                    {baleStatus?.online
+                      ? `ربات بله آنلاین و فعال است: ${baleStatus.botDisplayName || ''} (@${baleStatus.botUsername})`
+                      : 'ربات بله در حال حاضر خاموش / آفلاین است'}
+                  </span>
+                </div>
+                <p className="text-[11px] opacity-85">
+                  {baleStatus?.online
+                    ? `حالت پاسخگویی: ${baleStatus.mode === 'webhook' ? 'Webhook' : 'Polling زنده'} | توکن فعال: ${baleStatus.tokenMasked || ''}`
+                    : baleStatus?.lastError || 'برای فعال‌سازی واقعی، توکن ربات را در فرم زیر وارد کرده و ذخیره کنید.'}
+                </p>
+              </div>
+              {baleStatus?.lastCheckedAt && (
+                <span className="font-mono text-[10px] opacity-75 shrink-0">
+                  آخرین بررسی: {new Date(baleStatus.lastCheckedAt).toLocaleTimeString('fa-IR')}
+                </span>
+              )}
+            </div>
+
+            {baleConfigError && (
+              <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span className="font-bold">{baleConfigError}</span>
+              </div>
+            )}
+
+            {/* Real Bale Token & Mode Form */}
+            <form onSubmit={handleSaveBaleConfig} className="bg-[#FBFBFA] p-5 rounded-3xl border border-[#EEF1E9] space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <label className="block font-bold text-[#2D3A27] mb-1">
+                    توکن رسمی ربات بله (از BotFather در بله):
+                  </label>
+                  <input
+                    type="password"
+                    dir="ltr"
+                    value={baleFormToken}
+                    onChange={(e) => setBaleFormToken(e.target.value)}
+                    placeholder={baleStatus?.tokenMasked ? `توکن فعلی ذخیره شده (${baleStatus.tokenMasked})` : 'مثال: 123456789:xxxxxxxxxxxxxxxxxxxx'}
+                    className="w-full p-2.5 rounded-xl border border-[#D0DAC7] bg-white font-mono text-xs outline-none focus:ring-2 focus:ring-teal-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-[#2D3A27] mb-1">حالت عملیاتی پاسخگویی به مشتریان:</label>
+                  <select
+                    value={baleFormMode}
+                    onChange={(e) => setBaleFormMode(e.target.value as any)}
+                    className="w-full p-2.5 rounded-xl border border-[#D0DAC7] bg-white text-xs font-bold outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    <option value="off">خاموش (آفلاین - عدم اتصال به بله)</option>
+                    <option value="polling">Polling مستقیم سرور به tapi.bale.ai (بدون نیاز به Webhook)</option>
+                    <option value="webhook">Webhook HTTPS روی دامنه رسمی کلینیک</option>
+                  </select>
+                </div>
+
+                {baleFormMode === 'webhook' && (
+                  <>
+                    <div>
+                      <label className="block font-bold text-[#2D3A27] mb-1">نشانی Webhook HTTPS:</label>
+                      <input
+                        type="url"
+                        dir="ltr"
+                        value={baleFormWebhookUrl}
+                        onChange={(e) => setBaleFormWebhookUrl(e.target.value)}
+                        placeholder="https://mehreganpetclinic.ir/api/bale/webhook"
+                        className="w-full p-2.5 rounded-xl border border-[#D0DAC7] bg-white font-mono text-xs outline-none focus:ring-2 focus:ring-teal-600"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-[#2D3A27] mb-1">رمز محرمانه Webhook (اختیاری):</label>
+                      <input
+                        type="password"
+                        dir="ltr"
+                        value={baleFormWebhookSecret}
+                        onChange={(e) => setBaleFormWebhookSecret(e.target.value)}
+                        className="w-full p-2.5 rounded-xl border border-[#D0DAC7] bg-white font-mono text-xs outline-none focus:ring-2 focus:ring-teal-600"
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={isSavingBale}
+                  className="bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-black text-xs px-5 py-2.5 rounded-2xl flex items-center gap-2 cursor-pointer shadow-xs"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isSavingBale ? 'animate-spin' : ''}`} />
+                  <span>{isSavingBale ? 'در حال راستی‌آزمایی در بله...' : 'ذخیره و راستی‌آزمایی اتصال بله'}</span>
+                </button>
+              </div>
+            </form>
+
+            {/* Real Test Message Sender (Only active if online) */}
+            {baleStatus?.online && (
+              <div className="bg-emerald-50/70 p-4 rounded-2xl border border-emerald-200 space-y-3 text-xs">
+                <div className="font-black text-emerald-950">ارسال پیام آزمایشی واقعی به چت بله:</div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={baleTestChatId}
+                    onChange={(e) => setBaleTestChatId(e.target.value)}
+                    placeholder="Chat ID مقصد در بله"
+                    className="p-2.5 rounded-xl border border-emerald-300 bg-white font-mono text-xs outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={baleTestText}
+                    onChange={(e) => setBaleTestText(e.target.value)}
+                    placeholder="متن پیام آزمایشی (اختیاری)"
+                    className="p-2.5 rounded-xl border border-emerald-300 bg-white text-xs outline-none md:col-span-2"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleSendBaleTestMessage}
+                    disabled={isSendingBaleTest}
+                    className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs px-4 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{isSendingBaleTest ? 'در حال ارسال...' : 'ارسال پیام واقعی'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* 4 Bale JSON Config Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-[#FBFBFA] p-4 rounded-2xl border border-[#EEF1E9] space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-xs text-[#2D3A27]">اطلاعات و نشانی کلینیک</span>
                   <MapPin className="w-4 h-4 text-emerald-600" />
                 </div>
-                <p className="text-[11px] text-[#6B7F67]">آدرس، تلفن‌ها، مختصات جغرافیایی و لینک‌های نشان و بلد</p>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={async () => {
-                      const res = await fetch('/api/bale/config/clinic-info');
-                      const json = await res.text();
-                      setBaleConfigModal({ open: true, title: 'clinic_info.json (مشخصات و لوکیشن)', json });
-                    }}
-                    className="w-full py-1.5 rounded-xl bg-white border border-[#D0DAC7] text-xs font-bold text-[#4A6741] hover:bg-[#F2F5EE] transition-all flex items-center justify-center gap-1"
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>مشاهده JSON</span>
-                  </button>
-                </div>
+                <p className="text-[11px] text-[#6B7F67]">آدرس، تلفن‌ها و لینک دقیق نشان جهت پاسخگویی ربات</p>
+                <button
+                  onClick={async () => {
+                    const res = await clinicFetch('/api/bale/config/clinic-info');
+                    const json = await res.text();
+                    setBaleConfigModal({ open: true, title: 'clinic_info.json (مشخصات و لوکیشن)', json });
+                  }}
+                  className="w-full py-1.5 rounded-xl bg-white border border-[#D0DAC7] text-xs font-bold text-[#4A6741] hover:bg-[#F2F5EE] transition-all flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>مشاهده JSON</span>
+                </button>
               </div>
 
               <div className="bg-[#FBFBFA] p-4 rounded-2xl border border-[#EEF1E9] space-y-3">
@@ -827,14 +1185,14 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                   <span className="font-bold text-xs text-[#2D3A27]">ساعات کاری و شیفت‌ها</span>
                   <Clock className="w-4 h-4 text-amber-600" />
                 </div>
-                <p className="text-[11px] text-[#6B7F67]">جدول شیفت‌های شنبه تا جمعه و اعلام وضعیت باز/بسته</p>
+                <p className="text-[11px] text-[#6B7F67]">جدول شیفت‌های شنبه تا جمعه کلینیک مهرگان</p>
                 <button
                   onClick={async () => {
-                    const res = await fetch('/api/bale/config/working-hours');
+                    const res = await clinicFetch('/api/bale/config/working-hours');
                     const json = await res.text();
                     setBaleConfigModal({ open: true, title: 'working_hours.json (ساعات کاری)', json });
                   }}
-                  className="w-full py-1.5 rounded-xl bg-white border border-[#D0DAC7] text-xs font-bold text-[#4A6741] hover:bg-[#F2F5EE] transition-all flex items-center justify-center gap-1"
+                  className="w-full py-1.5 rounded-xl bg-white border border-[#D0DAC7] text-xs font-bold text-[#4A6741] hover:bg-[#F2F5EE] transition-all flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <FileText className="w-3.5 h-3.5" />
                   <span>مشاهده JSON</span>
@@ -846,14 +1204,14 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                   <span className="font-bold text-xs text-[#2D3A27]">منوی تعاملی و کلیدها</span>
                   <Sliders className="w-4 h-4 text-teal-600" />
                 </div>
-                <p className="text-[11px] text-[#6B7F67]">دکمه‌های شیشه‌ای کیبورد بله برای نوبت‌دهی و خدمات</p>
+                <p className="text-[11px] text-[#6B7F67]">دکمه‌های کیبورد پاسخگویی بله برای نوبت و استعلام</p>
                 <button
                   onClick={async () => {
-                    const res = await fetch('/api/bale/config/menu');
+                    const res = await clinicFetch('/api/bale/config/menu');
                     const json = await res.text();
                     setBaleConfigModal({ open: true, title: 'menu.json (منوی کلیدها)', json });
                   }}
-                  className="w-full py-1.5 rounded-xl bg-white border border-[#D0DAC7] text-xs font-bold text-[#4A6741] hover:bg-[#F2F5EE] transition-all flex items-center justify-center gap-1"
+                  className="w-full py-1.5 rounded-xl bg-white border border-[#D0DAC7] text-xs font-bold text-[#4A6741] hover:bg-[#F2F5EE] transition-all flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <FileText className="w-3.5 h-3.5" />
                   <span>مشاهده JSON</span>
@@ -865,14 +1223,14 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                   <span className="font-bold text-xs text-[#2D3A27]">لیست خدمات و تعرفه‌ها</span>
                   <ShoppingBag className="w-4 h-4 text-purple-600" />
                 </div>
-                <p className="text-[11px] text-[#6B7F67]">تعرفه‌های ویزیت، واکسیناسیون، جراحی و آزمایشگاه</p>
+                <p className="text-[11px] text-[#6B7F67]">خدمات رسمی ویزیت، واکسیناسیون، جراحی و آزمایشگاه</p>
                 <button
                   onClick={async () => {
-                    const res = await fetch('/api/bale/config/services');
+                    const res = await clinicFetch('/api/bale/config/services');
                     const json = await res.text();
                     setBaleConfigModal({ open: true, title: 'services.json (خدمات و تعرفه‌ها)', json });
                   }}
-                  className="w-full py-1.5 rounded-xl bg-white border border-[#D0DAC7] text-xs font-bold text-[#4A6741] hover:bg-[#F2F5EE] transition-all flex items-center justify-center gap-1"
+                  className="w-full py-1.5 rounded-xl bg-white border border-[#D0DAC7] text-xs font-bold text-[#4A6741] hover:bg-[#F2F5EE] transition-all flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <FileText className="w-3.5 h-3.5" />
                   <span>مشاهده JSON</span>
@@ -880,25 +1238,23 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
               </div>
             </div>
 
-            {/* Bale Webhook Simulator */}
-            <div className="mt-8 bg-gradient-to-r from-teal-50 to-[#F2F5EE] p-5 rounded-3xl border border-teal-200">
+            {/* Manual Appointment Webhook Trigger */}
+            <div className="bg-[#F2F5EE] p-5 rounded-3xl border border-[#D0DAC7]">
               <div className="flex items-center gap-2 mb-3">
                 <Zap className="w-5 h-5 text-teal-700" />
                 <h3 className="font-black text-sm text-[#2D3A27]">
-                  تست بلادرنگ وب‌هوک بازوی بله (Bale Webhook Simulator)
+                  آزمون مستقیم وب‌هوک پذیرش بله
                 </h3>
               </div>
-              <p className="text-xs text-[#5C7457] leading-relaxed mb-4">
-                برای آزمودن ثبت خودکار نوبت از پیام‌رسان بله به سامانه پذیرش، اطلاعات پیام مشتری را در فرم زیر شبیه‌سازی کنید:
-              </p>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4 text-xs">
                 <div>
-                  <label className="block font-bold text-[#2D3A27] mb-1">نام یا آیدی کاربر بله:</label>
+                  <label className="block font-bold text-[#2D3A27] mb-1">نام سرپرست:</label>
                   <input
                     type="text"
                     value={baleSimName}
                     onChange={(e) => setBaleSimName(e.target.value)}
+                    placeholder="نام و نام خانوادگی"
                     className="w-full p-2.5 rounded-xl border border-[#D0DAC7] bg-white text-xs outline-none focus:ring-2 focus:ring-teal-600"
                   />
                 </div>
@@ -906,17 +1262,20 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                   <label className="block font-bold text-[#2D3A27] mb-1">شماره تماس مخاطب:</label>
                   <input
                     type="text"
+                    dir="ltr"
                     value={baleSimPhone}
                     onChange={(e) => setBaleSimPhone(e.target.value)}
+                    placeholder="0913..."
                     className="w-full p-2.5 rounded-xl border border-[#D0DAC7] bg-white font-mono text-xs outline-none focus:ring-2 focus:ring-teal-600"
                   />
                 </div>
                 <div className="md:col-span-3">
-                  <label className="block font-bold text-[#2D3A27] mb-1">متن پیام ارسالی کاربر در بله:</label>
+                  <label className="block font-bold text-[#2D3A27] mb-1">متن پیام درخواست نوبت:</label>
                   <input
                     type="text"
                     value={baleSimMsg}
                     onChange={(e) => setBaleSimMsg(e.target.value)}
+                    placeholder="مثال: درخواست رزرو نوبت معاینه و واکسیناسیون"
                     className="w-full p-2.5 rounded-xl border border-[#D0DAC7] bg-white text-xs outline-none focus:ring-2 focus:ring-teal-600"
                   />
                 </div>
@@ -929,28 +1288,8 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                   className="bg-teal-700 hover:bg-teal-800 text-white font-black text-xs px-5 py-2.5 rounded-2xl flex items-center gap-2 cursor-pointer shadow-xs transition-all"
                 >
                   <Send className={`w-4 h-4 ${isSendingBaleWebhook ? 'animate-spin' : ''}`} />
-                  <span>{isSendingBaleWebhook ? 'در حال ارسال به وب‌هوک...' : 'ارسال به وب‌هوک پذیرش بله'}</span>
+                  <span>{isSendingBaleWebhook ? 'در حال ثبت...' : 'ثبت درخواست آزمون در پذیرش'}</span>
                 </button>
-              </div>
-            </div>
-
-            {/* Bale Bot Execution & Architecture Info */}
-            <div className="mt-6 bg-[#FBFBFA] p-5 rounded-3xl border border-[#EEF1E9] space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-xs text-[#2D3A27] flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  وضعیت استقرار و اجرای بازوی پیام‌رسان بله
-                </span>
-                <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800">
-                  پیاده‌سازی کامل هندلرها و وب‌هوک
-                </span>
-              </div>
-              <p className="text-xs text-[#5C7457] leading-relaxed">
-                تمام ماژول‌های بازوی بله در مسیر <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-[#E6E9DF]">bale_bot/</code> شامل ثبت نوبت متصل به دیتابیس کلینیک، استعلام ساعات کاری، تعرفه خدمات و نقشه مسیریابی پیاده‌سازی شده و آماده راه‌اندازی با توکن بله است.
-              </p>
-              <div className="bg-[#2D3A27] text-white p-3 rounded-2xl font-mono text-[11px] flex items-center justify-between">
-                <span>python bale_bot/main.py</span>
-                <span className="text-emerald-400 font-sans text-[10px]">دستور اجرای لوکال یا سرور</span>
               </div>
             </div>
           </div>
@@ -1105,8 +1444,8 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
 
                     {/* Right: Audio Player & Action Buttons */}
                     <div className="flex items-center gap-2 flex-wrap lg:justify-end">
-                      {/* Audio Player */}
-                      {call.hasAudio && (
+                      {/* Audio Player (only when real audio file exists) */}
+                      {call.hasAudio && call.audioRecordingUrl && (
                         <div className="flex items-center gap-1.5 shrink-0">
                           <div className="flex items-center bg-[#F2F5EE] p-1.5 rounded-2xl border border-[#DCE2D4] shrink-0">
                             <button
@@ -1120,7 +1459,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                             <div className="px-2">
                               <div className="flex items-center justify-between text-[10px] text-[#5C7457] font-mono mb-1">
                                 <span>{isPlaying ? 'در حال پخش...' : 'پیام صوتی'}</span>
-                                <span>{call.audioDurationSec || 30}s</span>
+                                <span>{call.audioDurationSec || 0}s</span>
                               </div>
                               <div className="w-28 h-1.5 bg-[#DCE2D4] rounded-full overflow-hidden">
                                 <div
@@ -1131,18 +1470,14 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                             </div>
                           </div>
 
-                          {call.audioRecordingUrl && (
-                            <a
-                              href={call.audioRecordingUrl}
-                              download={`recording_${call.callerId}.wav`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="w-8 h-8 rounded-xl bg-white border border-[#DCE2D4] text-[#5C7457] hover:text-[#2D3A27] hover:bg-[#F2F5EE] flex items-center justify-center transition-all cursor-pointer"
-                              title="دانلود فایل صوتی WAV"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                            </a>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadAudio(call)}
+                            className="w-8 h-8 rounded-xl bg-white border border-[#DCE2D4] text-[#5C7457] hover:text-[#2D3A27] hover:bg-[#F2F5EE] flex items-center justify-center transition-all cursor-pointer"
+                            title="دانلود فایل صوتی WAV"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       )}
 
@@ -1283,7 +1618,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                     متن پیام صوتی خوش‌آمدگویی و منوی کلیدها (پخش خودکار پس از برداشتن گوشی):
                   </label>
                   <textarea
-                    value={ivrConfig.greetingMessageText}
+                    value={ivrConfig.greetingMessageText ?? ''}
                     onChange={(e) => setIvrConfig({ ...ivrConfig, greetingMessageText: e.target.value })}
                     rows={3}
                     className="w-full p-3 rounded-2xl border border-[#D0DAC7] bg-[#FBFBFA] outline-none focus:ring-2 focus:ring-[#4A6741] text-xs leading-relaxed"
@@ -1295,7 +1630,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                     متن پیام صوتی آدرس رسمی کلینیک (کلید ۱):
                   </label>
                   <textarea
-                    value={ivrConfig.addressMessageText}
+                    value={ivrConfig.addressMessageText ?? ''}
                     onChange={(e) => setIvrConfig({ ...ivrConfig, addressMessageText: e.target.value })}
                     rows={2}
                     className="w-full p-3 rounded-2xl border border-[#D0DAC7] bg-[#FBFBFA] outline-none focus:ring-2 focus:ring-[#4A6741] text-xs leading-relaxed"
@@ -1306,7 +1641,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                   <div>
                     <label className="block font-bold text-[#2D3A27] mb-1">تعداد زنگ تا پاسخگویی خودکار:</label>
                     <select
-                      value={ivrConfig.ringsBeforeAnswer}
+                      value={ivrConfig.ringsBeforeAnswer ?? 2}
                       onChange={(e) => setIvrConfig({ ...ivrConfig, ringsBeforeAnswer: Number(e.target.value) })}
                       className="w-full p-2.5 rounded-2xl border border-[#D0DAC7] bg-white text-xs outline-none"
                     >
@@ -1320,7 +1655,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                   <div>
                     <label className="block font-bold text-[#2D3A27] mb-1">حداکثر مدت زمان ضبط صدای کاربر:</label>
                     <select
-                      value={ivrConfig.maxRecordingDurationSec}
+                      value={ivrConfig.maxRecordingDurationSec ?? 60}
                       onChange={(e) => setIvrConfig({ ...ivrConfig, maxRecordingDurationSec: Number(e.target.value) })}
                       className="w-full p-2.5 rounded-2xl border border-[#D0DAC7] bg-white text-xs outline-none"
                     >
@@ -1335,7 +1670,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={ivrConfig.autoSendSmsForAddress}
+                      checked={Boolean(ivrConfig.autoSendSmsForAddress)}
                       onChange={(e) => setIvrConfig({ ...ivrConfig, autoSendSmsForAddress: e.target.checked })}
                       className="rounded text-[#4A6741] focus:ring-[#4A6741]"
                     />
@@ -1347,12 +1682,12 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={ivrConfig.autoSendSmsWithBaleLink}
+                      checked={Boolean(ivrConfig.autoSendSmsWithBaleLink)}
                       onChange={(e) => setIvrConfig({ ...ivrConfig, autoSendSmsWithBaleLink: e.target.checked })}
                       className="rounded text-[#4A6741] focus:ring-[#4A6741]"
                     />
                     <span className="font-bold text-[#2D3A27]">
-                      درج لینک بازوی پیام‌رسان بله (ble.ir/mehreganpetclinic_bot) در تمام پیامک‌های ارسالی
+                      درج لینک بازوی پیام‌رسان بله در پیامک‌ها (فقط در صورت آنلاین بودن تاییدشده ربات)
                     </span>
                   </label>
                 </div>
@@ -1404,12 +1739,16 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                 <div className="pt-3 flex justify-end">
                   <button
                     onClick={async () => {
-                      await fetch('/api/telephony/config', {
+                      const res = await clinicFetch('/api/telephony/config', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(ivrConfig),
                       });
-                      showNotification('تنظیمات منوی صوتی IVR ذخیره شد.');
+                      if (res.ok) {
+                        showNotification('تنظیمات منوی صوتی IVR ذخیره شد.');
+                      } else {
+                        showNotification('خطا در ذخیره تنظیمات منوی صوتی');
+                      }
                     }}
                     className="bg-[#4A6741] hover:bg-[#3D5535] text-white font-black text-xs px-5 py-2.5 rounded-2xl shadow-xs cursor-pointer"
                   >
@@ -1429,41 +1768,51 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
               </h2>
 
               <div className="space-y-3">
-                {modems.map((m) => (
-                  <div
-                    key={m.id}
-                    className={`p-3.5 rounded-2xl border text-xs transition-all ${
-                      m.port === ivrConfig.selectedModemPort
-                        ? 'border-[#4A6741] bg-[#F7F9F5]'
-                        : 'border-[#EEF1E9] bg-[#FBFBFA]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="font-mono font-bold text-[#2D3A27]">{m.port}</span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
-                        {m.status === 'idle' ? 'آماده پاسخ' : m.status}
-                      </span>
+                {modems.length === 0 ? (
+                  <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1.5">
+                    <div className="font-black flex items-center gap-1.5">
+                      <AlertCircle className="w-4 h-4 text-amber-700" />
+                      <span>هیچ مودم صوتی متصل نیست (آفلاین)</span>
                     </div>
-                    <div className="text-[11px] text-[#5C7457] font-bold">{m.modelName}</div>
-                    <div className="text-[10px] text-[#6B7F67] mt-1 font-mono">
-                      {m.chipset} | Baud: {m.baudRate}
-                    </div>
-
-                    <div className="mt-2.5 flex items-center justify-between border-t border-[#E8ECE1] pt-2">
-                      <span className="text-[10px] text-[#6B7F67]">پشتیبانی صدا (Voice): بله</span>
-                      {m.port !== ivrConfig.selectedModemPort ? (
-                        <button
-                          onClick={() => setIvrConfig({ ...ivrConfig, selectedModemPort: m.port })}
-                          className="text-[11px] text-[#4A6741] hover:underline font-bold"
-                        >
-                          انتخاب این پورت
-                        </button>
-                      ) : (
-                        <span className="text-[10px] text-emerald-700 font-bold">پورت فعال فعلی</span>
-                      )}
-                    </div>
+                    <p className="text-[11px] leading-relaxed">{modemDiagnostic}</p>
                   </div>
-                ))}
+                ) : (
+                  modems.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`p-3.5 rounded-2xl border text-xs transition-all ${
+                        m.port === ivrConfig.selectedModemPort
+                          ? 'border-[#4A6741] bg-[#F7F9F5]'
+                          : 'border-[#EEF1E9] bg-[#FBFBFA]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="font-mono font-bold text-[#2D3A27]">{m.port}</span>
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
+                          {m.status === 'idle' ? 'آماده پاسخ' : m.status}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#5C7457] font-bold">{m.modelName}</div>
+                      <div className="text-[10px] text-[#6B7F67] mt-1 font-mono">
+                        {m.chipset} | Baud: {m.baudRate}
+                      </div>
+
+                      <div className="mt-2.5 flex items-center justify-between border-t border-[#E8ECE1] pt-2">
+                        <span className="text-[10px] text-[#6B7F67]">پشتیبانی صدا (Voice): بله</span>
+                        {m.port !== ivrConfig.selectedModemPort ? (
+                          <button
+                            onClick={() => setIvrConfig({ ...ivrConfig, selectedModemPort: m.port })}
+                            className="text-[11px] text-[#4A6741] hover:underline font-bold"
+                          >
+                            انتخاب این پورت
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-emerald-700 font-bold">پورت فعال فعلی</span>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
 
@@ -1517,6 +1866,20 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                 "{activePetShopCall.extractedTranscript || 'صوتی پیاده نشده است.'}"
               </p>
             </div>
+
+            {isAiStructuring && (
+              <div className="p-3 rounded-2xl bg-[#F7F8F3] border border-[#E6E9DF] text-xs text-[#5C7457] flex items-center gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin text-[#4A6741]" />
+                <span>در حال تطبیق متن پیام با کاتالوگ واقعی محصولات...</span>
+              </div>
+            )}
+
+            {orderExtractError && (
+              <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-900 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{orderExtractError}</span>
+              </div>
+            )}
 
             {/* Recipient and Shipping Details */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
@@ -1606,7 +1969,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                         <td className="p-2.5">
                           <input
                             type="text"
-                            value={item.name}
+                            value={item.name ?? ''}
                             onChange={(e) => {
                               const val = e.target.value;
                               setOrderItems((prev) =>
@@ -1620,7 +1983,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
                           <input
                             type="number"
                             min="1"
-                            value={item.quantity}
+                            value={item.quantity ?? 1}
                             onChange={(e) => {
                               const val = parseInt(e.target.value, 10) || 1;
                               setOrderItems((prev) =>
@@ -1840,8 +2203,7 @@ export const TelephonySecretaryTab: React.FC<TelephonySecretaryTabProps> = ({
               </div>
 
               <div className="bg-teal-50 p-3 rounded-xl border border-teal-200 text-[11px] text-teal-900">
-                با ثبت تماس، در صورت فشردن کلید ۱ یا ۲، پیامک حاوی لینک نشان و لینک بازوی بله به شماره {simPhone} ارسال
-                خواهد شد.
+                این ابزار تماس را به عنوان تست دستی در صف ثبت می‌کند و تنها در صورت پیکربندی درگاه پیامک واقعی اقدام به ارسال پیامک می‌کند.
               </div>
             </div>
 

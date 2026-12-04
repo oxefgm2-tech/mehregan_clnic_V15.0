@@ -1,0 +1,438 @@
+# Order Timeline — From Order to Delivery — Implementation Specification (Platform-Agnostic)
+
+> **Purpose of this document**
+> A complete specification of the order lifecycle and the two screens that expose it:
+> the **buyer's Order Tracking page** with the horizontal progress timeline, and the
+> **seller's order management panel** where each order's status is advanced.
+> Hand it to any developer or AI agent on **any** stack to reproduce the same behavior, data model,
+> copy, and visual design. Companion document: `PET_SHOP_IMPLEMENTATION_GUIDE.md` (how the order is
+> created at checkout).
+
+---
+
+## 1. Scope
+
+The timeline covers every purchase recorded in the `Transaction` collection, not only shop orders:
+pet purchases, service bookings, and product orders all share the same status field and the same
+buyer screen.
+
+| Screen | Route (this app) | Component | Audience |
+|---|---|---|---|
+| Order Tracking (timeline) | `/ordertracking` | `OrderTracking.jsx` | buyer |
+| Order management (status control) | `/dashboard` → Orders tab | `components/seller/OrderManagement.jsx` | seller |
+
+Related surfaces that also read the same records (not redefined here): My Purchases
+(`/mypurchases`, pet purchases only), Transaction History (`/transactionhistory`), and seller
+analytics.
+
+**Non-goals (current implementation):** no carrier/tracking number, no estimated delivery date,
+no per-step timestamps, no email/SMS notifications on status change, no cancellation reason,
+no refund workflow, no automatic transitions, no pagination.
+
+---
+
+## 2. Order lifecycle
+
+```
+                 (checkout / purchase)
+                          │
+                          ▼
+                    ┌───────────┐
+                    │  pending  │  step 1
+                    └─────┬─────┘
+                          │ seller moves
+                          ▼
+                    ┌───────────┐
+                    │processing │  step 2
+                    └─────┬─────┘
+                          │ seller moves
+                          ▼
+                    ┌───────────┐
+                    │  shipped  │  step 3
+                    └─────┬─────┘
+                          │ seller moves
+                          ▼
+                    ┌───────────┐
+                    │ delivered │  step 4
+                    └───────────┘
+
+     any status ──► cancelled (step 0, timeline hidden)
+```
+
+Rules in the current app:
+
+1. A new order is always created with `order_status: "pending"`.
+2. Only the **seller** UI offers status changes, via a dropdown with all five values.
+   Any value can be chosen in any order (e.g. `delivered` → `pending`, or `processing` →
+   `cancelled`); no transition validation exists.
+3. A buyer never changes status.
+4. `cancelled` hides the progress tracker entirely on the buyer screen (only the red badge remains).
+5. Payment and fulfilment are **independent**: an online order starts `payment_status: "paid"`,
+   cash on delivery starts `"pending"`, and marking the order `delivered` does **not** change the
+   payment status.
+6. Nothing is automatic: no cron, no timeout, no email.
+7. Each status change is a single field update; the previous value is not stored in history.
+
+> If the target project needs an audit trail, add an `order_events` table (see §10.3) **without
+> changing the timeline UI**: the timeline still derives its four steps from `order_status`.
+
+---
+
+## 3. Data model
+
+### 3.1 `Transaction` (full schema)
+
+```json
+{
+  "name": "Transaction",
+  "type": "object",
+  "properties": {
+    "transaction_type": { "type": "string", "enum": ["pet", "service", "product"], "default": "pet" },
+    "pet_id":        { "type": "string" },
+    "booking_id":    { "type": "string" },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "product_id":   { "type": "string" },
+          "product_name": { "type": "string" },
+          "quantity":     { "type": "number" },
+          "unit_price":   { "type": "number" }
+        }
+      }
+    },
+    "buyer_name":     { "type": "string" },
+    "buyer_email":    { "type": "string" },
+    "seller_email":   { "type": "string" },
+    "amount":         { "type": "number",  "description": "Amount in AUD" },
+    "payment_method": { "type": "string", "enum": ["online_stripe", "cash_on_delivery"] },
+    "payment_status": { "type": "string", "enum": ["pending","paid","cancelled","refunded"], "default": "pending" },
+    "order_status":   { "type": "string", "enum": ["pending","processing","shipped","delivered","cancelled"], "default": "pending" },
+    "transaction_id": { "type": "string",  "description": "External payment gateway id" },
+    "transaction_date": { "type": "string", "format": "date-time" },
+    "delivery_address": { "type": "string" },
+    "buyer_phone":    { "type": "string" },
+    "notes":          { "type": "string" }
+  },
+  "required": ["buyer_email", "amount", "payment_method"]
+}
+```
+
+```sql
+CREATE TABLE orders (
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  transaction_type  TEXT NOT NULL DEFAULT 'pet' CHECK (transaction_type IN ('pet','service','product')),
+  pet_id            UUID,
+  booking_id        UUID,
+  items             JSONB NOT NULL DEFAULT '[]',   -- [{product_id, product_name, quantity, unit_price}]
+  buyer_name        TEXT,
+  buyer_email       TEXT NOT NULL,
+  seller_email      TEXT,
+  amount            NUMERIC(10,2) NOT NULL,
+  payment_method    TEXT NOT NULL CHECK (payment_method IN ('online_stripe','cash_on_delivery')),
+  payment_status    TEXT NOT NULL DEFAULT 'pending' CHECK (payment_status IN ('pending','paid','cancelled','refunded')),
+  order_status      TEXT NOT NULL DEFAULT 'pending' CHECK (order_status IN ('pending','processing','shipped','delivered','cancelled')),
+  payment_ref       TEXT,
+  transaction_date  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  delivery_address  TEXT,
+  buyer_phone       TEXT,
+  notes             TEXT,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX orders_buyer_idx  ON orders (buyer_email, transaction_date DESC);
+CREATE INDEX orders_seller_idx ON orders (seller_email, transaction_date DESC);
+```
+
+### 3.2 Status model — single source of truth
+
+| Value | Label | Step | Badge colours | Icon |
+|---|---|---|---|---|
+| `pending` | Pending | 1 | yellow-100 / yellow-800 | clock |
+| `processing` | Processing | 2 | blue-100 / blue-800 | package |
+| `shipped` | Shipped | 3 | purple-100 / purple-800 | truck |
+| `delivered` | Delivered | 4 | green-100 / green-800 | check-circle |
+| `cancelled` | Cancelled | 0 | red-100 / red-800 | x-circle |
+
+Hex: yellow `#FEF9C3/#854D0E`, blue `#DBEAFE/#1E40AF`, purple `#F3E8FF/#6B21A8`,
+green `#DCFCE7/#166534`, red `#FEE2E2/#991B1B`.
+
+Missing/unknown status is treated as `pending` everywhere.
+
+---
+
+## 4. Screen — Buyer Order Tracking (`/ordertracking`)
+
+### 4.1 Data
+
+- Current user via auth.
+- Orders = all `Transaction` records where `buyer_email = current user`, sorted by
+  `transaction_date` **descending** (records without a date fall to the end).
+- Pets and products are loaded in full to resolve names and images by id.
+
+### 4.2 Chrome
+
+- Page padding 24/40px; content max width **896px**; no custom background.
+- `<h1>` **"Order Tracking"** — 30px bold gray-900.
+- Subtitle **"Track your purchases and their delivery status"** — gray-600, 16px, 32px bottom margin.
+
+### 4.3 Tabs
+
+Full-width 5-column tab bar (margin-bottom 32px):
+
+**All · Pending · Processing · Shipped · Delivered**
+
+- `All` shows every order regardless of status (including cancelled).
+- The other tabs filter `order_status` exactly.
+- There is **no Cancelled tab**; cancelled orders are visible under All and carry the red badge.
+
+### 4.4 Order card
+
+One card per order, 24px vertical gap, white, radius 12px, shadow on hover.
+Padding 24px. Horizontal on desktop (image left, content right), stacked on mobile.
+
+**Left — thumbnail**
+- 128×128, radius 12px, gray-100 background, fixed size, not shrinkable.
+- Image source resolution:
+  - `transaction_type === "pet"` and `pet_id` → the pet's first image;
+  - `transaction_type === "product"` and `items.length > 0` → the image of the product whose id
+    matches `items[0].product_id` (looked up in the loaded product list);
+  - otherwise none.
+- Fallback: 40px shopping-bag icon gray-400.
+- The `<img>` has an empty `alt`.
+
+**Right — content**
+
+1. **Header row** (space between, wrap):
+   - Left: status badge (icon 12px + label), then:
+     - **Item name** 18px bold gray-900:
+       - pet → pet name or "Pet";
+       - product → **"{items.length} item(s)"** (for example "3 item(s)");
+       - anything else → "Order".
+     - **Type line** 14px gray-500: "Pet", "Products", or "Unknown".
+   - Right, right-aligned:
+     - **Amount** — 24px bold green-600, rendered as `"${amount}"` **without** decimal
+       formatting (an amount of 129.9 shows "$129.9").
+     - **Date** — 12px gray-500, `transaction_date` formatted **"MMM d, yyyy"**
+       (e.g. "Nov 26, 2026"); blank when missing.
+2. **Progress timeline** — rendered only when `order_status !== "cancelled"` (see §5).
+3. **Delivery address** — if present: 16px map-pin icon aligned to the first line + 14px gray-600
+   address text; margin-top 16px.
+4. **Item lines** — for product orders only: one line, 14px gray-600, margin-top 12px:
+   `"{product_name} x{qty}"` entries joined by `", "`.
+
+### 4.5 States
+
+- **Loading:** 3 skeleton blocks, full width, 192px tall, radius 12px.
+- **Empty (any tab):** dashed 2px card, padding 48px, centered:
+  64px package icon gray-400, **"No Orders Found"** 20px bold,
+  **"You haven't placed any orders yet"** gray-600, then button **"Start Shopping"** → shop.
+- No error state beyond the app's normal error handling.
+
+---
+
+## 5. The progress timeline (the core component)
+
+Rendered inside each non-cancelled order card, margin-top 16px, margin-bottom 8px.
+
+**Geometry**
+
+- A horizontal row of the 4 steps: Pending → Processing → Shipped → Delivered.
+- Each step = a **32px circle** containing a **16px icon**, followed by a **connector** except after
+  the last step.
+- Connector: **4px** tall, width **48px** on mobile and **80px** on desktop, rounded ends.
+- The row is laid out with space-between so the group fills the card width.
+
+**Active logic**
+
+Let `currentStep = step[order_status]` (default 1).
+
+- A circle is active when `currentStep >= its step` → green-500 background, white icon.
+- Otherwise gray-200 background, gray-400 icon.
+- A connector is green-500 when `currentStep > the step on its left`, else gray-200.
+
+So `pending` shows: step 1 green, connectors and steps 2–4 gray. `shipped` shows steps 1–3 green
+and the connector between 3 and 4 gray. `delivered` shows everything green.
+
+**Labels**
+
+Beneath the tracker, a second row with space-between and 12px gray-500 text:
+**Pending · Processing · Shipped · Delivered** (always all four, regardless of current status).
+
+**Motion:** none. The tracker re-renders instantly when `order_status` changes after a refresh.
+
+**Cancelled:** the tracker is not rendered at all; the card shows the red Cancelled badge and the
+rest of the content unchanged.
+
+**Accessibility:** expose the state as text (badge label is enough); give the tracker
+`aria-label="Order progress: {current label} of Delivered"` in new implementations; icons are
+decorative.
+
+---
+
+## 6. Screen — Seller Order Management (`/dashboard` → Orders)
+
+### 6.1 Data
+
+- Orders = `Transaction` records where `seller_email = current user`, sorted by
+  `transaction_date` descending.
+- Products and pets are loaded in full to resolve names and images.
+
+### 6.2 Order card
+
+Compact row card, white; on desktop: 80×80 thumbnail, details, date at far right; stacked on mobile.
+
+- **Thumbnail** 80×80, radius 8px: pet image, or the first item's product image, else 32px package
+  icon.
+- **Badge** — same colours/icons as the buyer side, 12px.
+- **Item line** — semibold gray-900, truncated:
+  - pet → pet name;
+  - product → `"{product_name} x{qty}"` for every item joined by `", "`;
+  - fallback → "Order".
+- **Amount** — bold green-600, `"${amount}"` raw, right aligned, nowrap.
+- **Buyer block**, 14px gray-600, two-column grid:
+  - user icon + buyer name (truncated);
+  - phone icon + buyer phone;
+  - full-width row: map-pin + delivery address (truncated).
+- **Status control** row:
+  - label **"Update Status:"** 14px gray-600;
+  - select (width 160px, height 32px) with the order's current status selected and options
+    **Pending · Processing · Shipped · Delivered · Cancelled**;
+  - disabled while the update request is pending;
+  - choosing a value immediately `PATCH`es `order_status` and refreshes the seller's order list.
+- **Date** — 12px gray-500, `"MMM d, yyyy"`, top-right of the card on desktop.
+
+### 6.3 States
+
+- **Empty:** dashed card, 48px package icon gray-400, **"No Orders Yet"**,
+  **"Orders from customers will appear here"**.
+- No loading skeleton in the original component; the dashboard's parent shows its own loading state.
+
+---
+
+## 7. Where the timeline surfaces elsewhere
+
+| Surface | What it shows | Relationship to this spec |
+|---|---|---|
+| `/mypurchases` | Pet purchases only, filtered by `payment_status` (All / Completed / Pending), badge + amount + address + review action | Uses payment status, not the four-step tracker |
+| `/transactionhistory` | All buyer transactions, tabs/filters by type and status, pagination 10/page | Reads `order_status` as a label only |
+| Seller dashboard → Analytics | Completed = `delivered`; pending = `pending` + `processing` + `shipped` | Must stay consistent with §2 |
+
+If the target project changes the status set, these three surfaces must be updated together.
+
+---
+
+## 8. Design tokens
+
+| Token | Value |
+|---|---|
+| Card white | `#FFFFFF` |
+| Card border | `#E5E7EB` |
+| Card radius | 12px |
+| Card hover shadow | `0 10px 30px rgba(2,6,23,0.10)` |
+| Active step | `#10B981` (green-500) |
+| Inactive step bg | `#E5E7EB` |
+| Inactive step icon | `#9CA3AF` |
+| Connector active / idle | `#10B981` / `#E5E7EB` |
+| Amount | `#059669` (green-600) |
+| Heading | `#111827` |
+| Body / secondary | `#374151` / `#6B7280` |
+| Badge text sizes | 12px |
+| Timeline labels | 12px `#6B7280` |
+
+Status badge colours: see §3.2.
+
+---
+
+## 9. Copy inventory
+
+| Location | String |
+|---|---|
+| Page title | Order Tracking |
+| Page subtitle | Track your purchases and their delivery status |
+| Tabs | All · Pending · Processing · Shipped · Delivered |
+| Status labels | Pending · Processing · Shipped · Delivered · Cancelled |
+| Empty title | No Orders Found |
+| Empty body | You haven't placed any orders yet |
+| Empty action | Start Shopping |
+| Product order name | "{n} item(s)" |
+| Type labels | Pet · Products · Unknown |
+| Delivery prefix | none (icon + address only) |
+| Seller panel label | Update Status: |
+| Seller empty title | No Orders Yet |
+| Seller empty body | Orders from customers will appear here |
+
+---
+
+## 10. Mapping to another platform
+
+### 10.1 API contract
+
+| Operation | Contract |
+|---|---|
+| Buyer list | `GET /orders?buyer=me&sort=-transaction_date` |
+| Seller list | `GET /orders?seller=me&sort=-transaction_date` |
+| Read one | `GET /orders/{id}` (scope to buyer or seller) |
+| Change status | `PATCH /orders/{id}/status` `{ "order_status": "shipped" }` |
+| Create (from checkout) | `POST /orders` — see the Pet Shop document |
+
+Authorization: a buyer may read only their own orders; a seller may read and change status only on
+orders where they are the seller. Never expose another buyer's address or phone.
+
+### 10.2 Base44 (current implementation)
+
+- Entity: `base44/entities/Transaction.jsonc`.
+- Read: `base44.entities.Transaction.list('-transaction_date')` then filter by
+  `buyer_email` / `seller_email`.
+- Update: `base44.entities.Transaction.update(id, { order_status })`.
+- Query invalidation keys: `['myTransactions', email]` (buyer) and `['sellerOrders', email]` (seller).
+
+### 10.3 Optional audit trail (only if the target project asks for it)
+
+Keep `order_status` as the display source of truth and add:
+
+```sql
+CREATE TABLE order_events (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id    UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  from_status TEXT,
+  to_status   TEXT NOT NULL,
+  actor_id    UUID,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+```
+
+Write a row on every status change (in the same transaction as the update). It enables real
+per-step timestamps later; do **not** change the timeline UI unless the user requests it.
+
+### 10.4 Next.js / Supabase / Firebase / non-React
+
+- Server-fetch the order list by role; keep the sorting server-side.
+- Status change must be an authorized server call (RLS rule: seller owns the row, or an RPC that
+  checks `seller_id`), never a client-side write with the anon key.
+- Timeline is pure presentation: compute `currentStep` from the status enum and render 4 circles
+  with 3 connectors. No animation, no images.
+- Reuse the exact copy from §9 so translations and screenshots match.
+
+---
+
+## 11. Acceptance checklist
+
+- [ ] New orders are created with `order_status: "pending"` and appear on both buyer and seller screens.
+- [ ] Buyer sees only their own orders, newest `transaction_date` first.
+- [ ] The five tabs filter correctly; cancelled orders appear under All only.
+- [ ] Every card shows the correct image (pet, first product, or fallback), name, type, amount, date.
+- [ ] Amount uses the raw stored number; date uses "MMM d, yyyy".
+- [ ] Timeline renders 4 circles and 3 connectors, with the exact active/green logic per step.
+- [ ] `pending` → step 1 only green; `processing` → 1–2; `shipped` → 1–3; `delivered` → all.
+- [ ] `cancelled` hides the tracker and shows the red badge.
+- [ ] Labels row always shows Pending / Processing / Shipped / Delivered.
+- [ ] Product orders list every item as "name xQty" joined by commas.
+- [ ] Delivery address appears when present; absent otherwise.
+- [ ] Empty states and loading skeletons match the copy and counts.
+- [ ] Seller sees only orders addressed to them and can change status from the dropdown.
+- [ ] Changing status refreshes the seller list and, after a buyer refresh, the buyer's tracker.
+- [ ] Payment status never changes as a side effect of a fulfilment status change.
+- [ ] No other user's address or phone is reachable through the order APIs.
+- [ ] Responsive at 375 / 768 / 1024 / 1440 px with the timeline connectors at 48px / 80px.

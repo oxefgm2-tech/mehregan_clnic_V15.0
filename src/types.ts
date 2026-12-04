@@ -630,7 +630,7 @@ export interface ClinicDoctorBio {
 export interface ClinicStaffBio {
   id: string;
   name: string;
-  roleTitle: string; // آرایشگر ارشد، سرپرست پانسیون، تکنسین بیهوشی
+  roleTitle: string; // آرایشگر ارشد، سرپرست پانسیون، دستیار اتاق عمل
   photoUrl: string;
   shortBio: string;
   workingDays: string;
@@ -1395,6 +1395,7 @@ export type ReconciliationVerdict =
   | 'CONFLICT_BLOCKED';
 
 export interface DualBiometricOcrPolicy {
+  biometricLoginEnabled: boolean;
   enabledInReceptionCheckIn: boolean;
   enabledInGuardianPortal: boolean;
   requireDualMatchForGuardianTransfer: boolean;
@@ -1407,6 +1408,7 @@ export interface DualBiometricOcrPolicy {
 }
 
 export const DEFAULT_DUAL_BIOMETRIC_OCR_POLICY: DualBiometricOcrPolicy = {
+  biometricLoginEnabled: false,
   enabledInReceptionCheckIn: true,
   enabledInGuardianPortal: true,
   requireDualMatchForGuardianTransfer: false,
@@ -1422,6 +1424,19 @@ export const DEFAULT_DUAL_BIOMETRIC_OCR_POLICY: DualBiometricOcrPolicy = {
   maxImagePayloadKilobytes: 120,
 };
 
+export interface UserBiometricProfileStatus {
+  biometricLoginEnabled: boolean;
+  enrolled: boolean;
+  template: {
+    id: string;
+    faceSummaryFa: string;
+    sampleCount: number;
+    enrolledAt: string;
+    updatedAt: string;
+  } | null;
+  webauthnCredentials: GuardianWebAuthnCredentialSummary[];
+}
+
 export interface ExtractedDocumentIdentity {
   documentType: OcrDocumentType;
   microchipCode?: string;
@@ -1434,7 +1449,7 @@ export interface ExtractedDocumentIdentity {
   nationalIdMasked?: string;
   nationalIdChecksumValid?: boolean;
   ocrConfidence: number;
-  extractionSource: 'gemini-3.8-flash' | 'structured_payload';
+  extractionSource: 'gemini-2.5-flash' | 'gemini-3.8-flash' | 'structured_payload';
 }
 
 export interface PetBiometricTemplateSummary {
@@ -1483,3 +1498,155 @@ export interface DualVerifyReconcileResult {
   canEnrollCurrentFrame: boolean;
   auditId: string;
 }
+
+// ==========================================
+// PET SHOP STOREFRONT, ORDER TIMELINE & PET CARE GUIDES
+// ==========================================
+
+export type ShopCategory =
+  | 'food'
+  | 'treats'
+  | 'toys'
+  | 'beds'
+  | 'collars'
+  | 'leashes'
+  | 'bowls'
+  | 'grooming'
+  | 'health'
+  | 'clothing'
+  | 'carriers'
+  | 'aquarium'
+  | 'cages'
+  | 'other';
+
+export type ShopSpecies = 'Dog' | 'Cat' | 'Bird' | 'Fish' | 'Other' | 'All';
+export type ShopStateCode = 'NSW' | 'VIC' | 'QLD' | 'SA' | 'WA' | 'All';
+
+export interface ShopProduct {
+  id: string;
+  name: string;
+  description: string;
+  category: ShopCategory;
+  species: ShopSpecies[];
+  brand: string;
+  price: number;
+  sale_price?: number | null;
+  stock_quantity: number;
+  sku?: string;
+  weight_kg?: number | null;
+  dimensions?: string;
+  images: string[];
+  state?: ShopStateCode;
+  city?: string;
+  seller_email: string;
+  seller_name?: string;
+  is_active: boolean;
+  is_featured: boolean;
+  rating?: number | null;
+  total_reviews: number;
+  total_sold: number;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface ShopCartItem {
+  id: string;
+  user_email: string;
+  product_id: string;
+  quantity: number;
+  created_at?: string;
+}
+
+export interface ShopReview {
+  id: string;
+  reviewer_email: string;
+  reviewer_name: string;
+  reviewee_email: string;
+  product_id: string;
+  transaction_id?: string;
+  rating: number;
+  title?: string;
+  comment: string;
+  images: string[];
+  would_recommend: boolean;
+  review_type: 'product';
+  is_verified: boolean;
+  seller_response?: string;
+  seller_response_date?: string;
+  created_at: string;
+}
+
+export interface ShopWishlistItem {
+  id: string;
+  user_email: string;
+  item_type: 'product';
+  product_id: string;
+  created_at: string;
+}
+
+export type OrderFulfillmentStatus = 'pending' | 'processing' | 'shipped' | 'delivered' | 'cancelled';
+export type OrderPaymentStatus = 'pending' | 'paid' | 'cancelled' | 'refunded';
+export type OrderPaymentMethod = 'online_stripe' | 'cash_on_delivery';
+export type TransactionType = 'pet' | 'service' | 'product';
+
+export interface OrderLineItemSnapshot {
+  product_id: string;
+  product_name: string;
+  quantity: number;
+  unit_price: number;
+}
+
+export interface ShopOrderTransaction {
+  id: string;
+  transaction_type: TransactionType;
+  pet_id?: string;
+  booking_id?: string;
+  items: OrderLineItemSnapshot[];
+  buyer_name?: string;
+  buyer_email: string;
+  buyer_account?: string;
+  seller_email: string;
+  amount: number;
+  payment_method: OrderPaymentMethod;
+  payment_status: OrderPaymentStatus;
+  order_status: OrderFulfillmentStatus;
+  transaction_id?: string;
+  transaction_date: string;
+  delivery_address?: string;
+  buyer_phone?: string;
+  notes?: string;
+}
+
+export type GuideSpecies = 'Dog' | 'Cat' | 'Bird' | 'Fish' | 'Other' | 'All';
+export type GuideCategory = 'care' | 'training' | 'health' | 'nutrition' | 'behavior' | 'grooming';
+export type GuideDifficulty = 'beginner' | 'intermediate' | 'advanced';
+
+export interface PetGuide {
+  id: string;
+  title: string;
+  slug: string;
+  species: GuideSpecies;
+  category: GuideCategory;
+  excerpt: string;
+  content: string;
+  featured_image: string;
+  author_name: string;
+  author_email?: string;
+  reading_time_minutes: number;
+  tags: string[];
+  difficulty_level: GuideDifficulty;
+  is_published: boolean;
+  view_count: number;
+  save_count: number;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface SavedGuide {
+  id: string;
+  user_email: string;
+  guide_id: string;
+  notes: string;
+  created_at: string;
+}
+

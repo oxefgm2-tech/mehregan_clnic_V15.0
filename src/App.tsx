@@ -47,6 +47,14 @@ import { InviteSetupPage } from './components/InviteSetupPage';
 import { ClinicLandingPage } from './components/ClinicLandingPage';
 import { PublicLandingPage } from './components/PublicLandingPage';
 import { PetCentricPortal } from './components/PetCentricPortal';
+import { StorefrontShell } from './components/commerce/StorefrontShell';
+import { ShopCatalogView } from './components/commerce/ShopCatalogView';
+import { ProductDetailsView } from './components/commerce/ProductDetailsView';
+import { CartCheckoutView } from './components/commerce/CartCheckoutView';
+import { CreateProductView } from './components/commerce/CreateProductView';
+import { OrderTrackingView } from './components/commerce/OrderTrackingView';
+import { PetCareGuidesView } from './components/commerce/PetCareGuidesView';
+import { GuideReaderView } from './components/commerce/GuideReaderView';
 
 // Initial Mock Seed Data
 import {
@@ -138,6 +146,12 @@ export default function App() {
   const [isInviteUserOpen, setIsInviteUserOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [routeLocation, setRouteLocation] = useState<{ pathname: string; search: string }>(() => ({
+    pathname: typeof window !== 'undefined' ? window.location.pathname : '/',
+    search: typeof window !== 'undefined' ? window.location.search : '',
+  }));
+  const [shopCartCount, setShopCartCount] = useState(0);
+  const [isStorefrontSignInOpen, setIsStorefrontSignInOpen] = useState(false);
   
   // Data Collections
   const [pets, setPets] = useState<Pet[]>([]);
@@ -277,14 +291,40 @@ export default function App() {
     window.history.replaceState(null, '', '/');
   };
 
-  // Back button (popstate) guard to prevent relaunching protected panel after logout
+  const refreshShopCartCount = useCallback(async () => {
+    if (!isAuthenticated) {
+      setShopCartCount(0);
+      return;
+    }
+    try {
+      const items = await apiClient.getShopCartItems();
+      const total = items.reduce((sum, item) => sum + Number(item.quantity || 1), 0);
+      setShopCartCount(total);
+    } catch {
+      setShopCartCount(0);
+    }
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    refreshShopCartCount();
+  }, [refreshShopCartCount]);
+
+  const navigateRoute = useCallback((target: string) => {
+    const clean = target.startsWith('/') ? target : `/${target}`;
+    window.history.pushState(null, '', clean);
+    setRouteLocation({
+      pathname: window.location.pathname,
+      search: window.location.search,
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  // Back/forward navigation sync across dashboard & public storefront routes
   useEffect(() => {
     const handlePopState = () => {
-      const token = localStorage.getItem('mpc_auth_token');
-      if (!token) {
-        setIsAuthenticated(false);
-        window.history.replaceState(null, '', '/');
-      }
+      const nextPath = window.location.pathname;
+      const nextSearch = window.location.search;
+      setRouteLocation({ pathname: nextPath, search: nextSearch });
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -1282,7 +1322,122 @@ export default function App() {
     0
   );
 
-  const isPetRoute = typeof window !== 'undefined' && window.location.pathname === '/pet';
+  const isPetRoute = routeLocation.pathname === '/pet';
+  const commercePaths = new Set([
+    '/shop',
+    '/productdetails',
+    '/cart',
+    '/createproduct',
+    '/ordertracking',
+    '/petcareguides',
+    '/guidedetails',
+  ]);
+  const isCommerceRoute = commercePaths.has(routeLocation.pathname);
+
+  const renderCommerceView = (pathname: string, search: string) => {
+    const params = new URLSearchParams(search);
+    const idParam = params.get('id') || '';
+    const isStaffManager = ['admin', 'it_developer', 'petshop_sales', 'petshop_purchasing', 'senior_veterinarian', 'cashier'].includes(
+      currentUser?.role || ''
+    );
+
+    if (pathname === '/productdetails') {
+      return (
+        <ProductDetailsView
+          productId={idParam}
+          isAuthenticated={isAuthenticated}
+          onCartChanged={refreshShopCartCount}
+          onNavigate={navigateRoute}
+          onRequestSignIn={() => setIsStorefrontSignInOpen(true)}
+          canManageProduct={isStaffManager}
+        />
+      );
+    }
+    if (pathname === '/cart') {
+      return (
+        <CartCheckoutView
+          isAuthenticated={isAuthenticated}
+          currentUserName={currentUser?.name || ''}
+          currentUserEmail={
+            (currentUser as any)?.email ||
+            (currentUser?.username ? `${currentUser.username}@mehreganpetclinic.ir` : '')
+          }
+          currentUserPhone={(currentUser as any)?.phone || ''}
+          onCartChanged={refreshShopCartCount}
+          onNavigate={navigateRoute}
+          onRequestSignIn={() => setIsStorefrontSignInOpen(true)}
+        />
+      );
+    }
+    if (pathname === '/createproduct') {
+      return (
+        <CreateProductView
+          isAuthenticated={isAuthenticated}
+          onNavigate={navigateRoute}
+          onRequestSignIn={() => setIsStorefrontSignInOpen(true)}
+        />
+      );
+    }
+    if (pathname === '/ordertracking') {
+      return (
+        <OrderTrackingView
+          isAuthenticated={isAuthenticated}
+          onNavigate={navigateRoute}
+          onRequestSignIn={() => setIsStorefrontSignInOpen(true)}
+        />
+      );
+    }
+    if (pathname === '/petcareguides') {
+      return (
+        <PetCareGuidesView
+          isAuthenticated={isAuthenticated}
+          onNavigate={navigateRoute}
+          onRequestSignIn={() => setIsStorefrontSignInOpen(true)}
+        />
+      );
+    }
+    if (pathname === '/guidedetails') {
+      return (
+        <GuideReaderView
+          guideId={idParam}
+          isAuthenticated={isAuthenticated}
+          onNavigate={navigateRoute}
+          onRequestSignIn={() => setIsStorefrontSignInOpen(true)}
+        />
+      );
+    }
+    return (
+      <ShopCatalogView
+        isAuthenticated={isAuthenticated}
+        cartCount={shopCartCount}
+        onCartChanged={refreshShopCartCount}
+        onNavigate={navigateRoute}
+        onRequestSignIn={() => setIsStorefrontSignInOpen(true)}
+      />
+    );
+  };
+
+  if (isCommerceRoute) {
+    return (
+      <StorefrontShell
+        currentPath={routeLocation.pathname}
+        cartCount={shopCartCount}
+        isAuthenticated={isAuthenticated}
+        currentUserName={currentUser?.name}
+        onNavigate={navigateRoute}
+        onBackToClinic={() => navigateRoute('/')}
+        onLoginSuccess={(user) => {
+          setCurrentUser(user as User);
+          setIsAuthenticated(true);
+        }}
+        isSignInModalOpen={isStorefrontSignInOpen}
+        onOpenSignInModal={() => setIsStorefrontSignInOpen(true)}
+        onCloseSignInModal={() => setIsStorefrontSignInOpen(false)}
+      >
+        {renderCommerceView(routeLocation.pathname, routeLocation.search)}
+      </StorefrontShell>
+    );
+  }
 
   if (!isAuthenticated) {
     if (inviteToken) return <InviteSetupPage token={inviteToken} />;
@@ -1312,6 +1467,7 @@ export default function App() {
         }}
         currentUserRole={currentUser?.role}
         onOpenInviteModal={() => setIsInviteUserOpen(true)}
+        onNavigate={navigateRoute}
       />
     );
   }
@@ -1550,6 +1706,33 @@ export default function App() {
               onUpdateStaffPrivileges={setStaffPurchasePrivileges}
               pets={pets}
               owners={owners}
+              onNavigate={navigateRoute}
+            />
+          )}
+
+          {activeTab === 'shop_storefront' && (
+            <ShopCatalogView
+              isAuthenticated={isAuthenticated}
+              cartCount={shopCartCount}
+              onCartChanged={refreshShopCartCount}
+              onNavigate={navigateRoute}
+              onRequestSignIn={() => setIsStorefrontSignInOpen(true)}
+            />
+          )}
+
+          {activeTab === 'order_tracking' && (
+            <OrderTrackingView
+              isAuthenticated={isAuthenticated}
+              onNavigate={navigateRoute}
+              onRequestSignIn={() => setIsStorefrontSignInOpen(true)}
+            />
+          )}
+
+          {activeTab === 'pet_care_guides' && (
+            <PetCareGuidesView
+              isAuthenticated={isAuthenticated}
+              onNavigate={navigateRoute}
+              onRequestSignIn={() => setIsStorefrontSignInOpen(true)}
             />
           )}
 

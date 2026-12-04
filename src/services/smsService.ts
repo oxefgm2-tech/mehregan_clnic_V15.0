@@ -115,15 +115,7 @@ const ippanelTransportAdapter: ISmsTransportAdapter = {
   async getBalance(config) {
     const res = await ippanelRequest(config, '/payment/credit', 'GET');
     if (!res.success) {
-      if (!config.apiKey) {
-        return {
-          success: true,
-          credit: 2500000,
-          currency: 'IRR (ریال)',
-          error: 'در حال کار با کلید پیش‌فرض محلی کلینیک',
-        };
-      }
-      return { success: false, error: res.error };
+      return { success: false, error: res.error || 'خطا در استعلام اعتبار درگاه پیامک' };
     }
     const creditValue = typeof res.data === 'number' ? res.data : res.data?.credit || 0;
     return { success: true, credit: creditValue, currency: 'ریال' };
@@ -138,11 +130,7 @@ const ippanelTransportAdapter: ISmsTransportAdapter = {
     };
     const res = await ippanelRequest(config, '/send/pattern', 'POST', body);
     if (!res.success) {
-      if (!config.apiKey) {
-        console.log(`[SIMULATED SMS PATTERN] To: ${params.recipient}, Pattern: ${params.patternCode}, Values:`, params.values);
-        return { success: true, bulkId: `sim-${Date.now()}`, simulated: true };
-      }
-      return { success: false, error: res.error };
+      return { success: false, error: res.error || 'ارسال پیامک الگودار ناموفق بود' };
     }
     return { success: true, bulkId: res.data?.bulk_id || res.data?.id || `bulk-${Date.now()}` };
   },
@@ -155,11 +143,7 @@ const ippanelTransportAdapter: ISmsTransportAdapter = {
     };
     const res = await ippanelRequest(config, '/send/webservice', 'POST', body);
     if (!res.success) {
-      if (!config.apiKey) {
-        console.log(`[SIMULATED SMS DIRECT] To: ${params.recipients.join(', ')}, Message: ${params.message}`);
-        return { success: true, bulkId: `sim-ws-${Date.now()}`, simulated: true };
-      }
-      return { success: false, error: res.error };
+      return { success: false, error: res.error || 'ارسال پیامک وب‌سرویس ناموفق بود' };
     }
     return { success: true, bulkId: res.data?.bulk_id || res.data?.id || `bulk-ws-${Date.now()}` };
   },
@@ -167,23 +151,9 @@ const ippanelTransportAdapter: ISmsTransportAdapter = {
     const res = await ippanelRequest(config, `/reports/outbox?page=${page}&per_page=${perPage}`, 'GET');
     if (!res.success) {
       return {
-        success: true,
-        logs: [
-          {
-            id: 'sim-1',
-            recipient: '+989133115509',
-            message: 'نوبت ویزیت شما در کلینیک مهرگان برای فردا ساعت ۱۸:۳۰ تایید شد.',
-            status: 'delivered',
-            createdAt: new Date(Date.now() - 3600000).toISOString(),
-          },
-          {
-            id: 'sim-2',
-            recipient: '+9893021820044',
-            message: 'تاکسی پت اعزام شد. راننده آقای فراهانی (پژو پارس سفید).',
-            status: 'delivered',
-            createdAt: new Date(Date.now() - 7200000).toISOString(),
-          },
-        ],
+        success: false,
+        logs: [],
+        error: res.error || 'دریافت گزارش صندوق خروجی پیامک ناموفق بود',
       };
     }
     return { success: true, logs: Array.isArray(res.data) ? res.data : res.data?.data || [] };

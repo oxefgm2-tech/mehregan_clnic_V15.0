@@ -320,7 +320,7 @@ export const BoardingTab: React.FC<BoardingTabProps> = ({
               <div>
                 <label className="block font-bold text-[#2D3A27] mb-1">انتخاب حیوان خانگی *</label>
                 <select
-                  value={admitForm.petId}
+                  value={admitForm.petId ?? ''}
                   onChange={(e) => setAdmitForm({ ...admitForm, petId: e.target.value })}
                   className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2.5 text-[#2D3A27] font-bold cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#4A6741]"
                 >
@@ -338,7 +338,7 @@ export const BoardingTab: React.FC<BoardingTabProps> = ({
                   <input
                     type="text"
                     required
-                    value={admitForm.cageNumber}
+                    value={admitForm.cageNumber ?? ''}
                     onChange={(e) => setAdmitForm({ ...admitForm, cageNumber: e.target.value })}
                     className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] font-bold focus:outline-none focus:ring-2 focus:ring-[#4A6741]"
                   />
@@ -348,7 +348,7 @@ export const BoardingTab: React.FC<BoardingTabProps> = ({
                   <label className="block font-bold text-[#2D3A27] mb-1">تعرفه روزانه (تومان)</label>
                   <input
                     type="number"
-                    value={admitForm.dailyCost}
+                    value={admitForm.dailyCost ?? 0}
                     onChange={(e) => setAdmitForm({ ...admitForm, dailyCost: Number(e.target.value) })}
                     className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] font-mono focus:outline-none focus:ring-2 focus:ring-[#4A6741]"
                   />
@@ -360,7 +360,7 @@ export const BoardingTab: React.FC<BoardingTabProps> = ({
                 <input
                   type="text"
                   required
-                  value={admitForm.dietPlan}
+                  value={admitForm.dietPlan ?? ''}
                   onChange={(e) => setAdmitForm({ ...admitForm, dietPlan: e.target.value })}
                   className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] focus:outline-none focus:ring-2 focus:ring-[#4A6741]"
                 />
@@ -370,7 +370,7 @@ export const BoardingTab: React.FC<BoardingTabProps> = ({
                 <label className="block font-bold text-[#2D3A27] mb-1">برنامه دارویی و دوزاژ</label>
                 <input
                   type="text"
-                  value={admitForm.medicalCareNotes}
+                  value={admitForm.medicalCareNotes ?? ''}
                   onChange={(e) => setAdmitForm({ ...admitForm, medicalCareNotes: e.target.value })}
                   className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] focus:outline-none focus:ring-2 focus:ring-[#4A6741]"
                 />

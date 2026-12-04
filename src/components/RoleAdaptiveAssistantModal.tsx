@@ -28,6 +28,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { User, UserRole, Pet, VisitRecord, Invoice, Appointment } from '../types';
+import { clinicFetch } from '../services/apiClient';
 
 export interface ProposedMicroAction {
   id: string;
@@ -231,20 +232,6 @@ export const RoleAdaptiveAssistantModal: React.FC<RoleAdaptiveAssistantModalProp
       }
     }
 
-    if (['it_developer', 'admin'].includes(currentUser.role)) {
-      list.push({
-        id: 'rem-cctv',
-        title: 'وضعیت استریم دوربین‌ها: فعال (پالیسی شبکه محلی بدون نشتی)',
-        category: 'حریم خصوصی',
-        actionPrompt: 'تنظیم حریم خصوصی دوربین‌ها روی لوکال',
-      });
-      list.push({
-        id: 'rem-db',
-        title: 'پایگاه‌داده محلی و صف همگام‌سازی ابری در وضعیت ایمن و متصل هستند',
-        category: 'زیرساخت',
-      });
-    }
-
     return list;
   }, [pets, visits, invoices, appointments, currentUser.role]);
 
@@ -294,7 +281,7 @@ export const RoleAdaptiveAssistantModal: React.FC<RoleAdaptiveAssistantModalProp
         {
           id: 'msg-welcome',
           sender: 'assistant',
-          text: `سلام جناب ${currentUser.name}! دستیار هوشمند و مجری انجامک‌های شیفت شما (مدل هوش مصنوعی Gemini 3.8) آماده است. دستور یا پرسش خود را به صورت صوتی یا متنی بفرمایید تا پس از تایید شما فوراً در سامانه ثبت و اجرا گردد.`,
+          text: `سلام جناب ${currentUser.name}! دستیار هوشمند و مجری انجامک‌های شیفت شما (مدل هوش مصنوعی Gemini 2.5) آماده است. دستور یا پرسش خود را به صورت صوتی یا متنی بفرمایید تا پس از تایید شما فوراً در سامانه ثبت و اجرا گردد.`,
           timestamp: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
         },
       ]);
@@ -402,7 +389,7 @@ export const RoleAdaptiveAssistantModal: React.FC<RoleAdaptiveAssistantModalProp
     setIsProcessing(true);
 
     try {
-      const res = await fetch('/api/ai/role-assistant', {
+      const res = await clinicFetch('/api/ai/role-assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -556,17 +543,17 @@ export const RoleAdaptiveAssistantModal: React.FC<RoleAdaptiveAssistantModalProp
         }
 
         case 'it_selfcheck': {
-          setActionSuccessMessage('در حال اجرای آزمون‌های ۸گانه پایداری سیستم...');
+          setActionSuccessMessage('در حال اجرای آزمون‌های پایداری سیستم...');
           try {
-            const res = await fetch('/api/it/dev-copilot', {
+            const res = await clinicFetch('/api/it/dev-copilot', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ action: 'run_selfcheck' }),
             });
             const data = await res.json();
-            setActionSuccessMessage(`آزمون‌های پایداری اجرا شد: ${data.summary}`);
+            setActionSuccessMessage(data.summary || 'آزمون‌های پایداری اجرا شد.');
           } catch {
-            setActionSuccessMessage('دستور اجرای آزمون به سرور ارسال شد.');
+            setActionSuccessMessage('خطا در اجرای آزمون‌های پایداری سیستم.');
           }
           break;
         }
@@ -574,15 +561,15 @@ export const RoleAdaptiveAssistantModal: React.FC<RoleAdaptiveAssistantModalProp
         case 'it_inspect_integrity': {
           setActionSuccessMessage('در حال پایش یکپارچگی فایل‌ها و پایگاه داده...');
           try {
-            const res = await fetch('/api/it/dev-copilot', {
+            const res = await clinicFetch('/api/it/dev-copilot', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ action: 'inspect_integrity' }),
             });
             const data = await res.json();
-            setActionSuccessMessage(`پایش سلامت تکمیل شد: ${data.diagnostic}`);
+            setActionSuccessMessage(`پایش سلامت تکمیل شد: ${data.diagnostic || ''}`);
           } catch {
-            setActionSuccessMessage('استعلام پایش به سرور ارسال شد.');
+            setActionSuccessMessage('خطا در دریافت وضعیت یکپارچگی از سرور.');
           }
           break;
         }
@@ -626,7 +613,7 @@ export const RoleAdaptiveAssistantModal: React.FC<RoleAdaptiveAssistantModalProp
               <div className="flex items-center gap-2">
                 <h3 className="text-base sm:text-lg font-black tracking-tight">{roleMeta.title}</h3>
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-400/20 border border-emerald-300/30 text-emerald-200">
-                  مدل Gemini 3.8
+                  مدل Gemini 2.5
                 </span>
               </div>
               <p className="text-xs text-emerald-200/80 mt-0.5 line-clamp-1">

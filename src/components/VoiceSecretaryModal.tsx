@@ -435,7 +435,7 @@ export const VoiceSecretaryModal: React.FC<VoiceSecretaryModalProps> = ({
         ownerName: targetPet.ownerName,
         chiefComplaint: 'جراحی اورژانس / عمل جاری حاضر در اتاق عمل',
         serviceType: 'surgery',
-        procedures: ['جراحی تخصصی اتاق عمل و بیهوشی گاز'],
+        procedures: ['جراحی تخصصی اتاق عمل و پایش علائم حیاتی'],
       }, 6500000);
       const msg = `خدمت جراحی حاضر در اتاق عمل برای «${targetPet.name}» مستقیماً در پرونده بالینی ثبت شد.`;
       setExecutionSuccessMessage(msg);

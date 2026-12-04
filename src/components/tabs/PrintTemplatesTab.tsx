@@ -262,17 +262,17 @@ const DEFAULT_BUILTIN_TEMPLATES: PrintTemplate[] = [
   {
     id: 'tmpl-surgery-consent',
     code: 'surgery_consent',
-    title: 'فرم رضایت‌نامه بیهوشی و عمل جراحی',
-    description: 'فرم رسمی پذیرش ریسک بیهوشی و مجوز قانونی عمل جراحی با امضای سرپرست',
+    title: 'فرم رضایت‌نامه عمل جراحی و مراقبت‌های اتاق عمل',
+    description: 'فرم رسمی آگاهی و مجوز قانونی عمل جراحی و پایش علائم حیاتی با امضای سرپرست',
     variables: ['{{pet_name}}', '{{surgery_name}}', '{{owner_name}}', '{{owner_phone}}', '{{national_id}}', '{{date}}', '{{vet_name}}'],
     contentHtml: `<div style="border: 2px solid #b91c1c; border-radius: 10px; padding: 24px; font-family: 'Vazirmatn', sans-serif; background: #ffffff; color: #1e293b; max-width: 750px; margin: auto;">
   <div style="text-align: center; border-bottom: 2px solid #b91c1c; padding-bottom: 12px; margin-bottom: 20px;">
-    <h2 style="color: #b91c1c; margin: 0; font-size: 20px;">فرم رسمی رضایت‌نامه بیهوشی عمومی و عمل جراحی</h2>
+    <h2 style="color: #b91c1c; margin: 0; font-size: 20px;">فرم رسمی رضایت‌نامه عمل جراحی و اقدامات اتاق عمل</h2>
     <div style="font-size: 13px; color: #64748b; margin-top: 4px;">بخش جراحی تخصصی و مراقبت‌های ویژه کلینیک مهرگان</div>
   </div>
 
   <div style="font-size: 13px; line-height: 1.9; text-align: justify; margin-bottom: 20px;">
-    اینجانب <strong>{{owner_name}}</strong> به شماره ملی <strong>{{national_id}}</strong> و شماره تماس <strong>{{owner_phone}}</strong>، به عنوان سرپرست قانونی بیمار <strong>{{pet_name}}</strong>، رضایت کامل و آگاهانه خود را جهت انجام بیهوشی عمومی و عمل جراحی <strong>{{surgery_name}}</strong> توسط تیم جراحی به سرپرستی <strong>{{vet_name}}</strong> اعلام می‌دارم. توضیحات کامل در خصوص ریسک‌های بالینی، مانیتورینگ بیهوشی، و مراقبت‌های پس از عمل به اینجانب ارائه گردید.
+    اینجانب <strong>{{owner_name}}</strong> به شماره ملی <strong>{{national_id}}</strong> و شماره تماس <strong>{{owner_phone}}</strong>، به عنوان سرپرست قانونی بیمار <strong>{{pet_name}}</strong>، رضایت کامل و آگاهانه خود را جهت انجام اقدامات تخصصی اتاق عمل و جراحی <strong>{{surgery_name}}</strong> توسط تیم جراحی به سرپرستی <strong>{{vet_name}}</strong> اعلام می‌دارم. توضیحات کامل در خصوص ریسک‌های بالینی، پایش علائم حیاتی و مراقبت‌های پس از عمل به اینجانب ارائه گردید.
   </div>
 
   <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 12px; margin-bottom: 24px; font-size: 12px; line-height: 1.8; color: #991b1b;">

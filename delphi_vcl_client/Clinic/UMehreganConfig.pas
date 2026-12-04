@@ -30,6 +30,7 @@ type
     DataSnapPrefix: string;
     ConnectTimeoutMs: Integer;
     ResponseTimeoutMs: Integer;
+    EnableBiometricLogin: Boolean;
     Endpoints: TMehreganEndpointMap;
     Brand: TBaseTenantProfile;
   end;
@@ -81,6 +82,7 @@ begin
     Result.DataSnapPrefix := Ini.ReadString('Backend', 'DataSnapPrefix', '/datasnap/rest/TServerMethods1');
     Result.ConnectTimeoutMs := Ini.ReadInteger('Backend', 'ConnectTimeoutMs', 6000);
     Result.ResponseTimeoutMs := Ini.ReadInteger('Backend', 'ResponseTimeoutMs', 15000);
+    Result.EnableBiometricLogin := Ini.ReadBool('Auth', 'EnableBiometricLogin', False);
 
     Result.Endpoints.HealthPath := Ini.ReadString('Endpoints', 'HealthPath', '/api/health');
     Result.Endpoints.AuthLoginPath := Ini.ReadString('Endpoints', 'AuthLoginPath', '/api/auth/login');
@@ -120,6 +122,7 @@ begin
     Ini.WriteString('Backend', 'DataSnapPrefix', ACfg.DataSnapPrefix);
     Ini.WriteInteger('Backend', 'ConnectTimeoutMs', ACfg.ConnectTimeoutMs);
     Ini.WriteInteger('Backend', 'ResponseTimeoutMs', ACfg.ResponseTimeoutMs);
+    Ini.WriteBool('Auth', 'EnableBiometricLogin', ACfg.EnableBiometricLogin);
 
     Ini.WriteString('Endpoints', 'HealthPath', ACfg.Endpoints.HealthPath);
     Ini.WriteString('Endpoints', 'AuthLoginPath', ACfg.Endpoints.AuthLoginPath);

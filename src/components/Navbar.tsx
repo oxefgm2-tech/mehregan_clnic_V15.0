@@ -20,6 +20,7 @@ import {
   Menu,
 } from 'lucide-react';
 import { User, UserRole } from '../types';
+import { apiUrl } from '../services/apiClient';
 
 interface NavbarProps {
   currentUser: User;
@@ -79,26 +80,50 @@ export const Navbar: React.FC<NavbarProps> = ({
 }) => {
   const [showLogoutConfirm, setShowLogoutConfirm] = React.useState(false);
   const [currentDateTime, setCurrentDateTime] = React.useState('');
-  const [lanStatus, setLanStatus] = React.useState<{ ip: string; isReal: boolean; label: string }>({
-    ip: '192.168.1.50',
-    isReal: true,
-    label: 'LAN فعال (192.168.1.50)',
+  const [lanStatus, setLanStatus] = React.useState<{
+    ip: string;
+    isReal: boolean;
+    label: string;
+    accessUrl: string;
+  }>({
+    ip: typeof window !== 'undefined' ? window.location.hostname : '',
+    isReal: false,
+    label: 'در حال دریافت IP میزبان...',
+    accessUrl: typeof window !== 'undefined' ? window.location.origin : '',
   });
 
   React.useEffect(() => {
-    fetch('/api/system/network-status')
+    let isMounted = true;
+    fetch(apiUrl('/api/system/network-status'))
       .then((r) => r.json())
       .then((data) => {
+        if (!isMounted) return;
         if (data.success) {
-          const ip = data.realLanIp || data.configuredIp || '192.168.1.50';
+          const hostIp = data.realHostIp || data.realLanIp || window.location.hostname;
+          const isRealLan = Boolean(data.isRealLocalLan);
           setLanStatus({
-            ip,
-            isReal: Boolean(data.isRealLocalLan),
-            label: `LAN فعال (${ip})`,
+            ip: hostIp,
+            isReal: isRealLan,
+            label: data.statusText || (isRealLan ? `LAN فعال (${hostIp})` : `آی‌پی میزبان (${hostIp})`),
+            accessUrl:
+              data.accessUrl ||
+              (isRealLan ? `http://${hostIp}:${data.port || 3000}` : window.location.origin),
           });
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!isMounted || typeof window === 'undefined') return;
+        const fallbackHost = window.location.hostname;
+        setLanStatus({
+          ip: fallbackHost,
+          isReal: false,
+          label: `میزبان (${fallbackHost})`,
+          accessUrl: window.location.origin,
+        });
+      });
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   React.useEffect(() => {
@@ -251,7 +276,11 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 onClick={onOpenMobileConnect}
                 className="flex items-center gap-1.5 text-[#4A6741] font-semibold hover:text-[#2D3A27] transition-colors cursor-pointer"
-                title={`آدرس دسترسی در شبکه محلی: http://${lanStatus.ip}:3000`}
+                title={
+                  lanStatus.accessUrl
+                    ? `آدرس میزبان: ${lanStatus.accessUrl} (IP: ${lanStatus.ip})`
+                    : `آی‌پی میزبان: ${lanStatus.ip}`
+                }
               >
                 <span className="relative flex h-2 w-2">
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#4A6741] opacity-75"></span>

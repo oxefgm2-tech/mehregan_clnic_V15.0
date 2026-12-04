@@ -26,6 +26,8 @@ import {
   X,
   PanelLeftClose,
   PanelLeftOpen,
+  BookOpen,
+  Package,
 } from 'lucide-react';
 import { UserRole } from '../types';
 
@@ -50,7 +52,10 @@ export type TabId =
   | 'ai_vet_assistant'
   | 'dvr_cctv'
   | 'cloud_migration'
-  | 'owner_portal';
+  | 'owner_portal'
+  | 'shop_storefront'
+  | 'order_tracking'
+  | 'pet_care_guides';
 
 export const HIDDEN_TABS = new Set<string>();
 
@@ -123,6 +128,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badge: 'چندتب + Vision AI',
       badgeColor: 'bg-amber-100 text-amber-900 font-bold',
       roles: ['admin', 'senior_veterinarian', 'it_developer', 'petshop_purchasing', 'petshop_sales', 'receptionist', 'cashier', 'veterinarian'],
+    },
+    {
+      id: 'shop_storefront' as TabId,
+      label: 'فروشگاه آنلاین پت‌شاپ',
+      icon: ShoppingBag,
+      badge: 'کاتالوگ + سبد خرید',
+      badgeColor: 'bg-emerald-100 text-emerald-900 font-bold',
+      roles: ['admin', 'senior_veterinarian', 'it_developer', 'veterinarian', 'doctor', 'groomer', 'receptionist', 'reception', 'cashier', 'accountant', 'petshop_purchasing', 'petshop_sales', 'guardian', 'owner', 'viewer', 'pet'],
+    },
+    {
+      id: 'order_tracking' as TabId,
+      label: 'پیگیری سفارشات آنلاین',
+      icon: Package,
+      badge: 'تایم‌لاین ۴ مرحله‌ای',
+      badgeColor: 'bg-sky-100 text-sky-900 font-bold',
+      roles: ['admin', 'senior_veterinarian', 'it_developer', 'veterinarian', 'doctor', 'groomer', 'receptionist', 'reception', 'cashier', 'accountant', 'petshop_purchasing', 'petshop_sales', 'guardian', 'owner', 'viewer', 'pet'],
+    },
+    {
+      id: 'pet_care_guides' as TabId,
+      label: 'راهنمای نگهداری حیوانات',
+      icon: BookOpen,
+      badge: '۲۰ مقاله تخصصی',
+      badgeColor: 'bg-indigo-100 text-indigo-900 font-bold',
+      roles: ['admin', 'senior_veterinarian', 'it_developer', 'veterinarian', 'doctor', 'groomer', 'receptionist', 'reception', 'cashier', 'accountant', 'petshop_purchasing', 'petshop_sales', 'guardian', 'owner', 'viewer', 'pet'],
     },
     {
       id: 'it_dev_ide' as TabId,

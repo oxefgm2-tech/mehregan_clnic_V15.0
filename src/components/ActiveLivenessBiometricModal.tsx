@@ -207,9 +207,6 @@ export const ActiveLivenessBiometricModal: React.FC<ActiveLivenessBiometricModal
         if (res.success) {
           setRecoveryStep('otp_and_pass');
           setRecoverySuccessMsg(res.message || 'مشخصات پت تأیید شد و کد پیامک ارسال گردید.');
-          if (res.simulatedOtp) {
-            setRecoveryOtpCode(res.simulatedOtp);
-          }
         } else {
           throw new Error(res.error || 'اطلاعات وارد شده با پرونده‌های کلینیک مطابقت ندارد.');
         }

@@ -24,6 +24,16 @@ import {
   DualVerifyReconcileResult,
   PetBiometricTemplateSummary,
   GuardianWebAuthnCredentialSummary,
+  UserBiometricProfileStatus,
+  ShopProduct,
+  ShopCartItem,
+  ShopReview,
+  ShopWishlistItem,
+  ShopOrderTransaction,
+  OrderFulfillmentStatus,
+  OrderPaymentMethod,
+  PetGuide,
+  SavedGuide,
 } from '../types';
 
 export const STORAGE_KEY_CENTRAL_API = 'MEHREGAN_CENTRAL_API_URL';
@@ -1381,6 +1391,84 @@ export const apiClient = {
     return res.json();
   },
 
+  async enrollPetProfileBiometric(
+    petId: string,
+    payload: { petImageBase64: string; species?: string }
+  ): Promise<{ success: boolean; template?: PetBiometricTemplateSummary; message?: string; error?: string }> {
+    const res = await clinicFetch(`/api/auth/biometric/pet/${encodeURIComponent(petId)}/enroll-profile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  async getMyBiometricProfile(): Promise<{ success: boolean } & Partial<UserBiometricProfileStatus> & { error?: string }> {
+    const res = await clinicFetch('/api/auth/biometric/my-profile');
+    return res.json();
+  },
+
+  async enrollMyBiometricProfile(payload: {
+    imageBase64?: string;
+    framesBase64?: string[];
+    faceSummaryFa?: string;
+  }): Promise<{
+    success: boolean;
+    enrolled?: boolean;
+    template?: UserBiometricProfileStatus['template'];
+    message?: string;
+    error?: string;
+  }> {
+    const res = await clinicFetch('/api/auth/biometric/my-profile/enroll', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  async deleteMyBiometricProfile(): Promise<{ success: boolean; removed?: number; message?: string; error?: string }> {
+    const res = await clinicFetch('/api/auth/biometric/my-profile', {
+      method: 'DELETE',
+    });
+    return res.json();
+  },
+
+  async getMyWebAuthnRegisterOptions(petId?: string): Promise<{
+    success: boolean;
+    challengeId?: string;
+    options?: any;
+    error?: string;
+  }> {
+    const res = await clinicFetch('/api/auth/biometric/my-profile/webauthn-register-options', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ petId }),
+    });
+    return res.json();
+  },
+
+  async verifyMyWebAuthnRegistration(payload: {
+    challengeId: string;
+    response: any;
+    deviceLabel?: string;
+    petId?: string;
+  }): Promise<{ success: boolean; credential?: GuardianWebAuthnCredentialSummary; error?: string }> {
+    const res = await clinicFetch('/api/auth/biometric/my-profile/webauthn-register-verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  async deleteMyWebAuthnCredential(credentialId: string): Promise<{ success: boolean; error?: string }> {
+    const res = await clinicFetch(`/api/auth/biometric/my-profile/webauthn/${encodeURIComponent(credentialId)}`, {
+      method: 'DELETE',
+    });
+    return res.json();
+  },
+
   async getWebAuthnRegisterOptions(petId?: string): Promise<{
     success: boolean;
     challengeId?: string;
@@ -1524,6 +1612,228 @@ export const apiClient = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  // ----------------------------------------------------
+  // Module 1, 2 & 3: Pet Shop Storefront, Order Timeline & Pet Care Guides
+  // ----------------------------------------------------
+  async uploadShopImage(filename: string, dataUrl: string): Promise<{ success: boolean; url?: string; error?: string }> {
+    const res = await clinicFetch('/api/shop/upload-image', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename, dataUrl }),
+    });
+    return res.json();
+  },
+
+  async getGuides(publishedOnly = true): Promise<PetGuide[]> {
+    const res = await clinicFetch(`/api/guides?published=${publishedOnly ? 'true' : 'false'}`);
+    const data = await res.json();
+    return Array.isArray(data?.data) ? data.data : [];
+  },
+
+  async getGuide(id: string): Promise<PetGuide | null> {
+    const res = await clinicFetch(`/api/guides/${encodeURIComponent(id)}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data?.data || null;
+  },
+
+  async incrementGuideView(id: string): Promise<PetGuide | null> {
+    const res = await clinicFetch(`/api/guides/${encodeURIComponent(id)}/view`, {
+      method: 'POST',
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data?.data || null;
+  },
+
+  async getSavedGuides(): Promise<SavedGuide[]> {
+    const res = await clinicFetch('/api/saved-guides');
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.data) ? data.data : [];
+  },
+
+  async saveGuide(guideId: string, notes = ''): Promise<{ success: boolean; data?: SavedGuide; guide?: PetGuide; error?: string }> {
+    const res = await clinicFetch('/api/saved-guides', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ guide_id: guideId, notes }),
+    });
+    return res.json();
+  },
+
+  async updateGuideNotes(guideId: string, notes: string): Promise<{ success: boolean; data?: SavedGuide; error?: string }> {
+    const res = await clinicFetch(`/api/saved-guides/${encodeURIComponent(guideId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notes }),
+    });
+    return res.json();
+  },
+
+  async unsaveGuide(guideId: string): Promise<{ success: boolean; guide?: PetGuide; error?: string }> {
+    const res = await clinicFetch(`/api/saved-guides/${encodeURIComponent(guideId)}`, {
+      method: 'DELETE',
+    });
+    return res.json();
+  },
+
+  async getShopProducts(includeInactive = false): Promise<ShopProduct[]> {
+    const res = await clinicFetch(`/api/shop/products?includeInactive=${includeInactive ? 'true' : 'false'}`);
+    const data = await res.json();
+    return Array.isArray(data?.data) ? data.data : [];
+  },
+
+  async getSellerShopProducts(): Promise<ShopProduct[]> {
+    const res = await clinicFetch('/api/shop/seller-products');
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.data) ? data.data : [];
+  },
+
+  async getShopProduct(id: string): Promise<ShopProduct | null> {
+    const res = await clinicFetch(`/api/shop/products/${encodeURIComponent(id)}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data?.data || null;
+  },
+
+  async createShopProduct(payload: Partial<ShopProduct>): Promise<{ success: boolean; data?: ShopProduct; error?: string }> {
+    const res = await clinicFetch('/api/shop/products', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  async updateShopProduct(id: string, payload: Partial<ShopProduct>): Promise<{ success: boolean; data?: ShopProduct; error?: string }> {
+    const res = await clinicFetch(`/api/shop/products/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  async deleteShopProduct(id: string): Promise<{ success: boolean; error?: string }> {
+    const res = await clinicFetch(`/api/shop/products/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    return res.json();
+  },
+
+  async getShopCartItems(): Promise<ShopCartItem[]> {
+    const res = await clinicFetch('/api/shop/cart');
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.data) ? data.data : [];
+  },
+
+  async addToShopCart(productId: string, quantity = 1): Promise<{ success: boolean; data?: ShopCartItem; error?: string }> {
+    const res = await clinicFetch('/api/shop/cart', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ product_id: productId, quantity }),
+    });
+    return res.json();
+  },
+
+  async updateShopCartItem(cartItemId: string, quantity: number): Promise<{ success: boolean; data?: ShopCartItem; deleted?: boolean; error?: string }> {
+    const res = await clinicFetch(`/api/shop/cart/${encodeURIComponent(cartItemId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ quantity }),
+    });
+    return res.json();
+  },
+
+  async removeShopCartItem(cartItemId: string): Promise<{ success: boolean; error?: string }> {
+    const res = await clinicFetch(`/api/shop/cart/${encodeURIComponent(cartItemId)}`, {
+      method: 'DELETE',
+    });
+    return res.json();
+  },
+
+  async getShopWishlist(): Promise<ShopWishlistItem[]> {
+    const res = await clinicFetch('/api/shop/wishlist');
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.data) ? data.data : [];
+  },
+
+  async toggleShopWishlist(productId: string): Promise<{ success: boolean; saved?: boolean; error?: string }> {
+    const res = await clinicFetch('/api/shop/wishlist/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ product_id: productId }),
+    });
+    return res.json();
+  },
+
+  async getProductReviews(productId: string): Promise<ShopReview[]> {
+    const res = await clinicFetch(`/api/shop/reviews?product_id=${encodeURIComponent(productId)}`);
+    const data = await res.json();
+    return Array.isArray(data?.data) ? data.data : [];
+  },
+
+  async createProductReview(payload: {
+    product_id: string;
+    rating: number;
+    title: string;
+    comment: string;
+    images: string[];
+    would_recommend: boolean;
+  }): Promise<{ success: boolean; data?: ShopReview; product?: ShopProduct; error?: string }> {
+    const res = await clinicFetch('/api/shop/reviews', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  async replyProductReview(reviewId: string, reply: string): Promise<{ success: boolean; data?: ShopReview; error?: string }> {
+    const res = await clinicFetch(`/api/shop/reviews/${encodeURIComponent(reviewId)}/reply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reply }),
+    });
+    return res.json();
+  },
+
+  async placeShopOrder(payload: {
+    buyer_name: string;
+    buyer_email: string;
+    buyer_phone: string;
+    delivery_address: string;
+    payment_method: OrderPaymentMethod;
+    notes?: string;
+  }): Promise<{ success: boolean; data?: ShopOrderTransaction; error?: string }> {
+    const res = await clinicFetch('/api/shop/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  async getOrders(scope: 'buyer' | 'seller' = 'buyer'): Promise<ShopOrderTransaction[]> {
+    const res = await clinicFetch(`/api/orders?scope=${scope}`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.data) ? data.data : [];
+  },
+
+  async updateOrderStatus(orderId: string, orderStatus: OrderFulfillmentStatus): Promise<{ success: boolean; data?: ShopOrderTransaction; error?: string }> {
+    const res = await clinicFetch(`/api/orders/${encodeURIComponent(orderId)}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order_status: orderStatus }),
     });
     return res.json();
   },

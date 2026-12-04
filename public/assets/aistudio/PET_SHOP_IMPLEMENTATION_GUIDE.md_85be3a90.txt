@@ -1,0 +1,705 @@
+# Pet Shop Module — Implementation Specification (Platform-Agnostic)
+
+> **Purpose of this document**
+> A complete specification of the Pet Shop module in this app: browsing products, product details,
+> cart, checkout, order creation, seller product management, and product reviews.
+> Hand it to any developer or AI agent on **any** stack and they can reproduce the same screens,
+> behavior, data model, and visual design. Sections 1–12 are the spec; section 12 is the acceptance
+> checklist. Companion document: `ORDER_TIMELINE_IMPLEMENTATION_GUIDE.md` (what happens after
+> checkout).
+
+---
+
+## 1. Scope & screens
+
+| # | Screen | Route (this app) | Component | Access |
+|---|---|---|---|---|
+| A | Pet Shop (catalogue) | `/shop` | `Shop.jsx` | public |
+| B | Product details | `/productdetails?id=<productId>` | `ProductDetails.jsx` | public |
+| C | Cart & checkout | `/cart` | `Cart.jsx` | signed-in to order |
+| D | Create product listing | `/createproduct` | `CreateProduct.jsx` | signed-in |
+| E | Seller product management | inside `/dashboard` (Products tab) | `components/seller/ProductManagement.jsx` | product owner |
+| F | Product reviews | embedded in B | `ReviewList` + `ProductReviewForm` | write: signed-in |
+
+Flows:
+
+1. Browse → filter/search/sort → open product → add to cart (or wishlist).
+2. Cart → adjust quantities → checkout form → create order → success screen.
+3. Seller lists products, edits price/stock/active flag, deletes products.
+4. Buyer writes a review; product rating and review count recompute.
+
+**Non-goals:** no real payment gateway charge (the order is recorded as paid for "online"),
+no inventory reservation, no guest checkout, no coupons, no shipping calculator API,
+no multi-seller order splitting (see caveat in §7.5), no pagination (18 products).
+
+---
+
+## 2. Data model
+
+### 2.1 `Product` (primary table)
+
+```json
+{
+  "name": "Product",
+  "type": "object",
+  "properties": {
+    "name":             { "type": "string",  "description": "Product name" },
+    "description":      { "type": "string",  "description": "Product description" },
+    "category":         { "type": "string", "enum": ["food","treats","toys","beds","collars","leashes","bowls","grooming","health","clothing","carriers","aquarium","cages","other"] },
+    "species":          { "type": "array", "items": { "type": "string", "enum": ["Dog","Cat","Bird","Fish","Other","All"] } },
+    "brand":            { "type": "string" },
+    "price":            { "type": "number",  "description": "Price in AUD" },
+    "sale_price":       { "type": "number",  "description": "Discounted price if on sale" },
+    "stock_quantity":   { "type": "number",  "default": 0 },
+    "sku":              { "type": "string" },
+    "weight_kg":        { "type": "number" },
+    "dimensions":       { "type": "string" },
+    "images":           { "type": "array", "items": { "type": "string" } },
+    "state":            { "type": "string", "enum": ["NSW","VIC","QLD","SA","WA","All"] },
+    "city":             { "type": "string" },
+    "seller_email":     { "type": "string" },
+    "is_active":        { "type": "boolean", "default": true },
+    "is_featured":      { "type": "boolean", "default": false },
+    "rating":           { "type": "number",  "description": "Average rating 1-5" },
+    "total_reviews":    { "type": "number",  "default": 0 },
+    "total_sold":       { "type": "number",  "default": 0 }
+  },
+  "required": ["name", "category", "price", "seller_email"]
+}
+```
+
+```sql
+CREATE TABLE products (
+  id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name             TEXT NOT NULL,
+  description      TEXT,
+  category         TEXT NOT NULL CHECK (category IN ('food','treats','toys','beds','collars','leashes','bowls','grooming','health','clothing','carriers','aquarium','cages','other')),
+  species          TEXT[] DEFAULT '{}',
+  brand            TEXT,
+  price            NUMERIC(10,2) NOT NULL,
+  sale_price       NUMERIC(10,2),
+  stock_quantity   INTEGER NOT NULL DEFAULT 0,
+  sku              TEXT,
+  weight_kg        NUMERIC(8,2),
+  dimensions       TEXT,
+  images           TEXT[] DEFAULT '{}',
+  state            TEXT CHECK (state IN ('NSW','VIC','QLD','SA','WA','All')),
+  city             TEXT,
+  seller_id        UUID NOT NULL,              -- seller_email in the original app
+  is_active        BOOLEAN NOT NULL DEFAULT TRUE,
+  is_featured      BOOLEAN NOT NULL DEFAULT FALSE,
+  rating           NUMERIC(3,1),
+  total_reviews    INTEGER NOT NULL DEFAULT 0,
+  total_sold       INTEGER NOT NULL DEFAULT 0,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+```
+
+### 2.2 `CartItem`
+
+```json
+{
+  "name": "CartItem",
+  "type": "object",
+  "properties": {
+    "user_email": { "type": "string" },
+    "product_id": { "type": "string" },
+    "quantity":   { "type": "number", "default": 1 }
+  },
+  "required": ["user_email", "product_id", "quantity"]
+}
+```
+
+```sql
+CREATE TABLE cart_items (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     UUID NOT NULL,
+  product_id  UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  quantity    INTEGER NOT NULL DEFAULT 1,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (user_id, product_id)
+);
+```
+
+> The app relies on the UI to merge duplicates (`find by product_id → increment`). On another
+> platform, add the unique constraint and upsert.
+
+### 2.3 `Transaction` (order — product fields only)
+
+Full schema is in the companion order-timeline document. Product orders use:
+
+| Field | Value written at checkout |
+|---|---|
+| `transaction_type` | `"product"` |
+| `items[]` | `{ product_id, product_name, quantity, unit_price }` snapshot |
+| `buyer_name` / `buyer_email` / `buyer_phone` | checkout form |
+| `seller_email` | **first** cart item's product seller |
+| `amount` | subtotal + shipping |
+| `payment_method` | `"online_stripe"` \| `"cash_on_delivery"` |
+| `payment_status` | `"paid"` for online, `"pending"` for cash |
+| `order_status` | `"pending"` |
+| `delivery_address` | checkout address |
+| `transaction_date` | ISO now |
+
+### 2.4 `Review` (product reviews use these fields)
+
+`reviewer_email`, `reviewer_name`, `reviewee_email` (= seller), `product_id`,
+`transaction_id` (optional), `rating` (1–5), `title`, `comment`, `images[]`,
+`would_recommend`, `review_type: "product"`, `is_verified` (true when a transaction id exists).
+
+### 2.5 `Wishlist` (product wishlist uses these fields)
+
+`user_email`, `item_type: "product"`, `product_id`.
+
+---
+
+## 3. Routing & navigation
+
+| Path | Params |
+|---|---|
+| `/shop` | — |
+| `/productdetails` | `id` = product id |
+| `/cart` | — |
+| `/createproduct` | — |
+
+Sidebar "Marketplace" group entry: **Pet Shop**, shopping-bag / package icon.
+Related sidebar entries: My Purchases, Transaction History, Order Tracking (see companion doc).
+
+---
+
+## 4. Screen A — Pet Shop (`/shop`)
+
+### 4.1 Chrome
+
+- Full-height page, padding 24/40px, max width 1280px, **no page gradient** (plain app background;
+  the app's global background is a warm orange/amber gradient, but this page does not add its own).
+- Header row: title block left, actions right; stacks on mobile.
+
+Title: **"Pet Shop"** 36px → 48px bold gray-900.
+Subtitle: **"{n} products available"** (n = filtered/sorted result count, live), 18px gray-600.
+
+Actions:
+- **Cart** — outline, large, radius 12px, cart icon + "Cart"; badge top-right showing **total item
+  quantity** in the cart (sum of `quantity`, not number of lines), orange-500 background, white text,
+  only when > 0. Navigates to `/cart`.
+- **Sell Product** — green→emerald gradient (500), large, radius 12px, plus icon. Navigates to
+  `/createproduct`.
+
+### 4.2 Filter card (white, no border, large shadow, padding 24px, bottom margin 32px)
+
+**Row 1 — 5-column grid on desktop** (`md:grid-cols-5`), stacked on mobile:
+
+1. **Search** (spans 2 columns) — input with a 16px magnifier icon at left 12px, left padding 40px.
+   Placeholder **"Search products, brands..."**. Matches product `name`, `description`, `brand`
+   (case-insensitive substring).
+2. **Category select** — default `all`, placeholder "Category". Options:
+   `All Categories`, then Food, Treats, Toys, Beds, Collars, Leashes, Bowls, Grooming, Health,
+   Clothing, Carriers, Aquarium, Cages, Other (values are the enum keys).
+3. **Pet Type select** — default `all`, placeholder "Pet Type". Options: `All Pets`, `Dogs`,
+   `Cats`, `Birds`, `Fish`, `Other` (values `all`, `Dog`, `Cat`, `Bird`, `Fish`, `Other`).
+4. **Sort select** — default `newest`, placeholder "Sort by". Options: `Newest`,
+   `Price: Low to High`, `Price: High to Low`, `Most Popular`, `Highest Rated`.
+
+**Row 2 — advanced toggle bar** (margin-top 16px, space between):
+- Ghost button, green-600 text: sliders icon + **"Advanced Filters"** + a green-500 pill badge with
+  the **active filter count** (only when > 0) + chevron up/down.
+- When any filter is active: outline button **"Clear All"** with an X icon.
+
+**Active filter count** counts: non-empty search, category ≠ all, pet type ≠ all, price range ≠
+[0,500], brand non-empty, state ≠ all, in-stock toggle, on-sale toggle, radius city ≠ any.
+
+**Clear All** resets every filter including radius city and radius (50 km).
+
+**Advanced panel** (animated expand, top border, 16px padding-top), three sections:
+
+1. Three-column grid:
+   - **Brand** — select with `All Brands` + unique brands derived from loaded products, sorted A–Z.
+     The stored value is `""` when All.
+   - **Seller State** — select: `All States`, New South Wales (NSW), Victoria (VIC),
+     Queensland (QLD), South Australia (SA), Western Australia (WA).
+   - **Quick Filters** — two toggle buttons:
+     - **"In Stock"** — outline when off, green-500 filled when on.
+     - **"On Sale"** — outline when off, red-500 filled when on.
+2. **Price Range** — label **"Price Range: ${min} - ${max}"**, dual slider min 0, max 500, step 10,
+   default `[0, 500]`.
+3. **Location Radius** (manifest below):
+   - Label with map-pin icon: **"Location Radius Search"**.
+   - Select: `Any Location` (value `any`) + 17 Australian cities sorted alphabetically, each shown
+     as `"City, STATE"`.
+   - When a city is selected: label **"Search Radius: {radius} km"**, slider 10–200 step 10
+     (default 50), helper labels **"10 km (local)"** / **"200 km (wide area)"**, and a blue-50
+     info strip: navigation icon + **"Searching within {radius}km of {city}"**.
+
+   City coordinates (lat, lng): Sydney -33.8688/151.2093, Newcastle -32.9283/151.7817,
+   Wollongong -34.4278/150.8931, Parramatta -33.8151/151.0001, Melbourne -37.8136/144.9631,
+   Geelong -38.1499/144.3617, Ballarat -37.5622/143.8503, Bendigo -36.7570/144.2794,
+   Brisbane -27.4698/153.0251, Gold Coast -28.0167/153.0000, Townsville -19.2590/146.8169,
+   Cairns -16.9186/145.7781, Adelaide -34.9285/138.6007, Mount Gambier -37.8290/140.7832,
+   Perth -31.9505/115.8605, Fremantle -32.0569/115.7439, Bunbury -33.3267/115.6381.
+
+   Distance = Haversine:
+   `R=6371 km; a = sin²(Δlat/2) + cos(lat1)cos(lat2)sin²(Δlon/2); d = 2R·atan2(√a, √(1−a))`.
+   A product matches if its `city` is a known city and `distance ≤ radius`.
+
+### 4.3 Filter semantics (authoritative)
+
+A product is shown only if **all** hold:
+
+1. `is_active !== false` (inactive products never appear).
+2. Search matches name / description / brand (case-insensitive substring; empty = pass).
+3. Category: selected = `all` **or** exact category match.
+4. Species: selected = `all` **or** product.species contains the value **or** contains `"All"`.
+5. Price: `(sale_price || price)` within `[min, max]` inclusive.
+6. Brand: empty **or** product.brand contains the search text (case-insensitive).
+7. State: `all` **or** `product.state === selected` **or** `product.state === "All"`.
+8. In stock: off **or** `stock_quantity > 0`.
+9. On sale: off **or** `sale_price && sale_price < price`.
+10. Radius rule above (skipped when no city chosen, or product has no city, or city unknown).
+
+**Sort**
+
+| Key | Order |
+|---|---|
+| `newest` (default) | server order, `created_date` DESC |
+| `price_low` | `(sale_price || price)` ASC |
+| `price_high` | `(sale_price || price)` DESC |
+| `popular` | `total_sold` DESC |
+| `rating` | `rating` DESC |
+
+### 4.4 Product grid
+
+4 columns from `lg`, 2 from `md`, 1 on mobile; gap 24px.
+Loading: **8 skeleton cards** (192px image block + 3 bars).
+Empty: dashed 2px card, package icon gray-400, **"No Products Found"**, **"Try adjusting your filters"**.
+
+**Card anatomy**
+
+- White card, 2px border, radius 12px, overflow hidden, hover shadow + green-300 border.
+- Image area 192px:
+  - first image, hover scale 1.10 over 500ms; fallback gradient gray-100→gray-200 with 64px
+    package icon.
+  - **"Sale"** badge top-left — red-500, white text — when `sale_price < price`.
+  - **"Featured"** badge top-right — orange→amber gradient, white, star icon — when `is_featured`.
+  - **Out of stock** overlay when `stock_quantity <= 0`: black 50% overlay across the image with a
+    dark gray badge **"Out of Stock"** (18px).
+- Body (padding 16px):
+  - category badge (per-category tint, label capitalized) with small text.
+  - name — bold, gray-900, **1-line clamp**, turns green-600 on hover.
+  - brand — 14px gray-500 (only if present).
+  - rating row — yellow filled star + `rating.toFixed(1)` + `({total_reviews})` (only if rating).
+  - price row: on sale → green-600 bold price + gray-400 line-through original; otherwise gray-900
+    bold.
+  - **Add-to-cart icon button** — small, green→emerald gradient, radius 8px, cart icon only.
+    Disabled when no user, stock ≤ 0, or request pending.
+
+**Add-to-cart behavior**
+
+- If a cart line already exists for this product → quantity + 1.
+- Otherwise create `{ user_email, product_id, quantity: 1 }`.
+- No confirmation toast/alert on this page. Cart queries refresh.
+- Logged-out users see the button disabled (no alert).
+
+### 4.5 Category badge colours
+
+| Category | bg / text |
+|---|---|
+| food | green-100 / green-800 |
+| treats | amber-100 / amber-800 |
+| toys | pink-100 / pink-800 |
+| beds | purple-100 / purple-800 |
+| collars | blue-100 / blue-800 |
+| leashes | cyan-100 / cyan-800 |
+| bowls | orange-100 / orange-800 |
+| grooming | rose-100 / rose-800 |
+| health | red-100 / red-800 |
+| clothing | indigo-100 / indigo-800 |
+| carriers | teal-100 / teal-800 |
+| aquarium | sky-100 / sky-800 |
+| cages | stone-100 / stone-800 |
+| other | gray-100 / gray-800 |
+
+Tailwind hex equivalents: green `#DCFCE7/#166534`, amber `#FEF3C7/#92400E`, pink `#FCE7F3/#9D174D`,
+purple `#F3E8FF/#6B21A8`, blue `#DBEAFE/#1E40AF`, cyan `#CFFAFE/#155E75`,
+orange `#FFEDD5/#9A3412`, rose `#FFE4E6/#9F1239`, red `#FEE2E2/#991B1B`,
+indigo `#E0E7FF/#3730A3`, teal `#CCFBF1/#115E59`, sky `#E0F2FE/#075985`,
+stone `#F5F5F4/#292524`, gray `#F3F4F6/#1F2937`.
+
+---
+
+## 5. Screen B — Product Details (`/productdetails?id=…`)
+
+Padding 24/40px, max width 1152px. Back button top-left: outline, radius 12px,
+**"Back to Shop"** with left arrow → `/shop`.
+
+### 5.1 Layout
+
+Two columns from `lg` (gap 40px): gallery left, purchase panel right.
+Loading: skeleton back bar + two-column skeleton (square image + 4 bars).
+Not found: centered card, package icon gray-400, **"Product Not Found"**,
+**"This product doesn't exist or has been removed."**, button **"Back to Shop"**.
+
+### 5.2 Gallery
+
+- Main image: square with 16px radius, gray-100 background, large shadow, object-cover.
+- Fallback: 96px package icon gray-400.
+- If more than one image: horizontal thumbnail strip (80×80, radius 8px); the selected thumbnail
+  has a green-500 2px border and shadow.
+
+### 5.3 Purchase panel
+
+1. Category badge (green-100 text-green-800 in this page, regardless of category).
+2. `<h1>` product name — 30px bold gray-900.
+3. **"by {brand}"** — 18px gray-600 (only if brand).
+4. Rating (only if `rating`): 5 stars, filled yellow up to `rating`, others gray-300;
+   `rating.toFixed(1)` semibold; **"({total_reviews} reviews)"** gray-500.
+5. Price row: 36px bold green-600 current price; when on sale also the original price 24px
+   gray-400 line-through and a red-500 badge **"{round((1 − sale/price) × 100)}% OFF"**.
+6. Stock row: in stock → green check + **"In Stock ({stock_quantity} available)"** green-600;
+   else destructive badge **"Out of Stock"**.
+7. Separator.
+8. **Description** section (heading 18px semibold) — paragraph gray-700, relaxed leading.
+9. **Suitable For** — outline badges per species entry.
+10. Separator.
+11. Quantity + actions (only when in stock):
+    - **"Quantity:"** label + bordered stepper: − button (min 1), value in a 48px centred cell,
+      + button (max `stock_quantity`).
+    - Primary button, full width, green→emerald gradient, radius 12px:
+      **"Add to Cart - ${(price × quantity).toFixed(2)}"** + cart icon.
+      Disabled without user or while pending. On success: `alert("Added to cart!")`.
+      Adds `quantity` (not 1) to the cart line (increment when the line exists).
+    - Square wishlist button: outline, heart icon; when in wishlist the heart is filled red-500 with
+      red-500 stroke. Disabled without a user. Toggle creates/deletes `Wishlist{user_email,
+      item_type:'product', product_id}`.
+12. Three feature tiles in a 3-column grid: **Fast Delivery** (green truck), **Secure Payment**
+    (blue shield), **Easy Returns** (purple rotate-ccw). Each: gray-50 tile, radius 12px,
+    centered, 24px icon, 14px medium label.
+13. Seller card (gray-50, radius 12px, padding 16px) linking to
+    `/publicprofile?email={seller_email}`: 48px green-100 circle with green-600 user icon;
+    seller email semibold; location line map-pin + `"{city}, {state}"`.
+
+### 5.4 Reviews section
+
+- Header row: **"Customer Reviews"** (+ `" ({n})"` when n > 0), 24px bold.
+- **"Write a Review"** button (green→emerald gradient, edit icon) shown to any signed-in user.
+- Review list: newest first, filtered by `product_id`. Shows reviewer name/avatar, stars, title,
+  comment, photos, recommend flag, date; seller (product owner) may reply
+  (`seller_response`, `seller_response_date`).
+- Review modal (product context):
+  - Title **"Write a Review"**, subtitle **"Share your experience with {product.name}"**.
+  - Star picker: 5 large stars (40px), hover preview, click to set 1–5; shows **"{rating}/5"**;
+    required (**"Please select a rating"** if 0).
+  - **"Review Title"** input, placeholder "Summarize your experience".
+  - **"Your Review"** textarea, 5 rows, placeholder "What did you like or dislike? Share details of
+    your experience...".
+  - Photo upload, max **5** images (alert "Maximum 5 images allowed"); thumbnails 80×80 with red
+    remove buttons; dashed 80×80 add tile.
+  - Checkbox: **"I would recommend this product to others"** (default checked).
+  - Footer: Cancel / **"Submit Review"** (disabled while pending, rating 0, or uploading).
+  - Submit writes the `Review`, then recomputes `rating = round(avg×10)/10` and
+    `total_reviews = count` for that product. On success: `alert("Review submitted successfully!")`
+    and the modal closes.
+  - Review images upload to public storage; the URL list is stored on the review.
+
+---
+
+## 6. Screen C — Cart & Checkout (`/cart`)
+
+Three local steps: **0 = cart, 1 = checkout, 2 = success**. No routing changes between steps.
+
+### 6.1 Step 0/1 chrome
+
+- Padding 24/40px, max width 1152px.
+- Back button: step 0 → **"Continue Shopping"** → `/shop`; step 1 → **"Back to Cart"** (step 0).
+- Page title: **"Shopping Cart"** (step 0) or **"Checkout"** (step 1), 30px bold.
+- Layout: 2/3 left (items or form), 1/3 right (summary), gap 32px; stacked on mobile.
+
+### 6.2 Cart items (step 0)
+
+Row card per line (only lines whose product still exists are rendered; orphan lines are ignored):
+
+- 96×96 thumbnail, radius 8px, gray-100; product image or 32px package icon.
+- Name link → product details (green-600 on hover); brand (14px gray-500); price line (bold
+  green-600, sale price when present).
+- Right column: trash button (red-500 icon) removes the line; bordered quantity stepper:
+  − (at quantity 1 → **deletes the line**), count, + (capped at `stock_quantity`).
+
+**Empty cart** (step 0, zero lines): dashed card, cart icon gray-400, **"Your Cart is Empty"**,
+**"Add some products to get started!"**, button **"Browse Products"** → `/shop`.
+
+### 6.3 Checkout form (step 1)
+
+Card with header **"Delivery Information"** (truck icon green-600), fields (all required):
+
+| Field | Placeholder |
+|---|---|
+| Full Name * | John Smith |
+| Email * (type email) | john@example.com |
+| Phone * | +61 400 000 000 |
+| Delivery Address * (textarea, 3 rows) | 123 Main St, Sydney NSW 2000 |
+
+Separator, then **"Payment Method"** (card icon) radio group, two bordered rows (radius 12px,
+hover gray-50):
+- **Online Payment** — "Pay securely with card" — value `online_stripe` (default).
+- **Cash on Delivery** — "Pay when you receive" — value `cash_on_delivery`.
+
+Validation on submit: all four text fields non-empty, otherwise
+`alert("Please fill in all required fields")` and abort.
+
+### 6.4 Order summary (sticky, both steps)
+
+- Line list: `"{name} x{qty}"` … `"${(unit × qty).toFixed(2)}"`.
+- Separator.
+- **Subtotal** — `Σ(unit_price × qty)` with `unit_price = sale_price || price`, 2 decimals.
+- **Shipping** — **free when subtotal > 100**, otherwise **9.99**. Rendered "Free" or "$9.99".
+- Hint while `subtotal < 100`: **"Add ${(100 − subtotal).toFixed(2)} more for free shipping!"**
+  (green-600, 12px).
+- Separator.
+- **Total** — 18px bold, value in green-600.
+- Step 0: full-width **"Proceed to Checkout"**.
+- Step 1: full-width **"Pay ${total}"** (or **"Processing..."**), disabled while pending.
+
+### 6.5 Order creation (single operation, then follow-ups)
+
+Writes one `Transaction`:
+
+```
+transaction_type : "product"
+items            : [{ product_id, product_name, quantity, unit_price }]   // snapshot at purchase
+buyer_name       : form.name
+buyer_email      : form.email
+buyer_phone      : form.phone
+seller_email     : cartWithProducts[0].product.seller_email
+amount           : subtotal + shipping
+payment_method   : form.payment_method
+payment_status   : online_stripe ? "paid" : "pending"
+order_status     : "pending"
+delivery_address : form.address
+transaction_date : now (ISO)
+```
+
+Then, for **each** cart line:
+- `stock_quantity = max(0, stock − qty)`
+- `total_sold = (total_sold || 0) + qty`
+
+Then delete every `CartItem` of this user, then show the success screen.
+
+> **Known limitation to preserve (or fix deliberately):** `seller_email` is taken from the first
+> item only. A cart spanning several sellers produces one order credited to the first seller.
+> If the target project supports multi-seller carts, split into one order per seller and say so.
+> Also note stock/counter updates are not transactional in the original; on a new backend wrap the
+> order + stock updates in one transaction.
+
+### 6.6 Success screen (step 2)
+
+Centered card (max 448px, big shadow), 80px green-100 circle with green-600 check:
+- **"Order Placed!"** 30px bold.
+- **"Thank you for your purchase. You will receive a confirmation email shortly."**
+- Primary **"View My Orders"** (green gradient) → `/mypurchases`.
+- Outline **"Continue Shopping"** → `/shop`.
+
+No order id is shown. If a target platform can show it, keep the same layout and add the id
+under the message only if asked.
+
+---
+
+## 7. Screen D — Create Product (`/createproduct`)
+
+Max width 768px. Back **"Back to Shop"**. Card with a green→emerald header:
+package icon + **"List a New Product"** (24px bold white).
+
+Sections:
+
+1. **Basic Information**
+   - **"Product Name *"** input, placeholder "Premium Dog Food".
+   - **"Description"** textarea (4 rows), placeholder
+     "Describe your product... or click AI Generate to create a description automatically".
+     Inline **"AI Generate"** outline button (purple accents, sparkles icon); while running shows a
+     spinner + **"Generating..."** and is disabled. Requires a product name
+     (`alert("Please enter a product name first")`). Prompt: professional ≤200-word description for
+     Australian pet owners, no markdown, returned as `{description}` JSON; fills the textarea.
+     If the target stack has no LLM integration, hide this button; it is optional.
+   - Category select (labels: Food, Treats, Toys, Beds & Bedding, Collars, Leashes, Bowls & Feeders,
+     Grooming, Health & Wellness, Clothing, Carriers & Travel, Aquarium Supplies, Cages & Habitats,
+     Other) — required.
+   - Brand input, placeholder "Brand name".
+   - **"Suitable For"** — checkboxes: Dog, Cat, Bird, Fish, Other, All.
+2. **Pricing & Stock**
+   - Price (AUD) * — number, min 0, step 0.01, placeholder 29.99.
+   - Sale Price (Optional) — number, same constraints, placeholder 24.99.
+   - Stock Quantity — number, min 0, placeholder 100.
+   - SKU — placeholder PRD-001.
+   - Weight (kg) — number, step 0.1, placeholder 0.5.
+   - Dimensions — placeholder 20x15x10 cm.
+3. **Location**
+   - State select: New South Wales / Victoria / Queensland / South Australia / Western Australia /
+     All Australia.
+   - City input, placeholder Sydney.
+4. **Product Images**
+   - Dashed file drop area: upload icon, **"Click to upload images"** (or "Uploading...").
+     Multi-select `image/*`.
+   - Uploaded files go to **public** storage and the returned URL is appended to `images`.
+   - Thumbnails 96×96 with a red circular X to remove.
+5. Submit: full-width **"Create Product Listing"** (or spinner + **"Creating..."**).
+   Validation: name, category, price required → `alert("Please fill in all required fields")`.
+   Writes `seller_email = current user`, `is_active: true`, numeric coercion
+   (`price` float, `sale_price` float or null, `stock_quantity` int (default 0),
+   `weight_kg` float or null). On success navigate to `/shop`.
+
+---
+
+## 8. Screen E — Seller Product Management (dashboard tab)
+
+Shown to signed-in users; data = products whose `seller_email` matches the user.
+
+- **Stock summary cards** (4, responsive):
+  Total Products; In Stock (`stock > 5`); Low Stock (`0 < stock ≤ 5`); Out of Stock (`stock ≤ 0`).
+  Each: coloured 40px icon tile, small label, 24px bold number.
+  Tints: total green, in-stock blue, low orange, out red.
+- **Product cards** (2–3 per row): 160px image with a stock badge top-right —
+  **Out of Stock** (red), **Low Stock** (orange), **In Stock** (green) — plus **"Inactive"**
+  gray-800 badge top-left when `is_active === false`.
+  Body: name (truncate), category (capitalized), price (green, with strikethrough original when on
+  sale), **"Stock: {n}"**, **"Sold: {total_sold}"**, and three actions:
+  **View** → product details, **Edit** (pencil), **Delete** (trash, red).
+- **Edit dialog** ("Edit Product"): name, description (3 rows), price, sale price, stock, category
+  select, and an **"Product is active"** checkbox. **"Save Changes"** (or "Saving...").
+  Saving writes the numeric fields (sale price null when empty).
+- **Delete** opens a confirm dialog: **"Delete Product"**,
+  **"Are you sure you want to delete \"{name}\"? This action cannot be undone."**,
+  Cancel / **Delete** (red, "Deleting..." while pending). Hard deletes the record.
+- Empty state: 80px package icon, **"No Products Yet"**, **"Start by adding your first product"**,
+  **"Add Product"** → create page.
+
+---
+
+## 9. Design tokens
+
+| Token | Value |
+|---|---|
+| Primary commerce gradient | `linear-gradient(90deg,#10B981,#059669)` (green-500→emerald-500) |
+| Gradient hover | `#059669 → #047857` |
+| Success text / price | `#059669` (green-600) |
+| Sale badge | `#EF4444` |
+| Featured gradient | `#F97316 → #F59E0B` |
+| Wishlist active | `#EF4444` |
+| Star filled | `#FACC15` (yellow-400) |
+| Heading | `#111827` |
+| Body | `#374151` |
+| Muted | `#6B7280` |
+| Card border | `#E5E7EB` |
+| Radius | cards 12px, tiles 12px, buttons 12px (8px for the card cart icon), images 16px |
+| Shadow | large on hover (`0 20px 40px rgba(2,6,23,0.12)`) |
+
+Motion: cards fade/scale 0.9→1 on mount, image hover scale 1.10/500ms, grid items animate on
+filter change (layout + exit). Keep transitions ≤ 500ms.
+
+---
+
+## 10. Business rules summary
+
+1. Inactive products are invisible everywhere in the shop; direct product URLs still resolve.
+2. The price used for filtering, sorting, cart totals, and orders is `sale_price || price`.
+3. A sale exists only when `sale_price < price`; equal or greater values are not treated as a sale.
+4. Adding to cart requires login (button disabled otherwise) and requires stock > 0.
+5. Cart quantity is capped at current stock; removing to 0 deletes the line.
+6. Shipping: free above $100 subtotal (strictly greater), otherwise $9.99.
+7. Order totals are computed client-side from current product prices; line unit prices are
+   snapshotted into the order.
+8. Order placement decrements stock and increments `total_sold`, then clears the cart.
+9. Reviews require login, a rating 1–5, and at most 5 images; product rating is a rounded average
+   of all its reviews.
+10. Wishlist is one row per user per product.
+
+---
+
+## 11. Mapping to another platform
+
+| Operation | Contract |
+|---|---|
+| List products | `GET /products?active=true&sort=-created_at` |
+| Get product | `GET /products/{id}` |
+| Create/update/delete product | `POST /products`, `PATCH /products/{id}`, `DELETE /products/{id}` |
+| Cart list | `GET /cart` (current user) |
+| Add to cart | `POST /cart` `{product_id, quantity}` (upsert) |
+| Update quantity | `PATCH /cart/{id}` `{quantity}` (0 → delete) |
+| Remove | `DELETE /cart/{id}` |
+| Checkout | `POST /orders` with items + buyer info; server recomputes totals, creates the order, decrements stock, increments sold, clears cart, in one transaction |
+| Product reviews | `GET /reviews?product_id=…`, `POST /reviews` (server recomputes the product rating) |
+| Wishlist | `POST /wishlist`, `DELETE /wishlist/{id}` |
+
+Base44 specifics: entities via `base44.entities.Product/CartItem/Transaction/Review/Wishlist`;
+auth via `base44.auth.me()`; file uploads via `base44.integrations.Core.UploadFile`
+(public URLs); optional description generation via `InvokeLLM` with a
+`{description: string}` response schema.
+
+**Never trust client totals on another backend:** the order amount and stock changes must be
+recomputed server-side from product ids and quantities.
+
+---
+
+## 12. Seed catalogue (18 products)
+
+Seed these (all `is_active: true`, `total_sold: 0`, `total_reviews: 0`, `seller_email` = a demo
+seller; images are Unsplash URLs with `?w=400`):
+
+| Name | Category | Brand | Price | Sale | Stock | State | City | Species |
+|---|---|---|---|---|---|---|---|---|
+| Orthopedic Memory Foam Dog Bed | beds | PetFusion | 189.99 | 159.99 | 30 | All | Sydney | Dog |
+| Interactive Dog Ball Launcher | toys | iFetch | 149.99 | 119.99 | 25 | All | Brisbane | Dog |
+| Cozy Cat Cave Bed | beds | Meowfia | 59.99 | — | 45 | VIC | Melbourne | Cat |
+| Gourmet Cat Food - Salmon Feast | food | Whiskas | 45.99 | — | 100 | All | Melbourne | Cat |
+| Large Bird Cage with Stand | cages | Prevue | 249.99 | 199.99 | 10 | All | Adelaide | Bird |
+| Stainless Steel Pet Bowl Set | bowls | Loving Pets | 29.99 | — | 90 | All | Perth | Dog, Cat |
+| 20L Aquarium Starter Kit | aquarium | Fluval | 159.99 | — | 15 | VIC | Melbourne | Fish |
+| Professional Pet Grooming Kit | grooming | Wahl | 79.99 | 64.99 | 40 | All | Sydney | Dog, Cat |
+| Breakaway Cat Collar with Bell | collars | Blueberry Pet | 14.99 | — | 100 | All | Sydney | Cat |
+| Catnip Dental Treats | treats | Greenies | 18.99 | — | 60 | VIC | Melbourne | Cat |
+| Natural Dog Treats - Beef Jerky | treats | Zesty Paws | 24.99 | — | 75 | NSW | Sydney | Dog |
+| Premium Dog Food - Chicken & Rice | food | Royal Canin | 89.99 | — | 50 | All | Sydney | Dog |
+
+Add 6 more with the same shape (e.g. leash, clothing, carrier, health, fish food, toy) so all
+categories have at least one item. Give the bird cage a rating of 5 with 2 reviews to exercise the
+rating UI.
+
+Sample images:
+
+```
+https://images.unsplash.com/photo-1541781774459-bb2af2f05b55?w=400   (bed)
+https://images.unsplash.com/photo-1535294435445-d7249524ef2e?w=400   (ball launcher)
+https://images.unsplash.com/photo-1526336024174-e58f5cdd8e13?w=400   (cat cave)
+https://images.unsplash.com/photo-1589924691995-400dc9ecc119?w=400   (cat food)
+https://images.unsplash.com/photo-1520808663317-647b476a81b9?w=400   (bird cage)
+https://images.unsplash.com/photo-1583337130417-3346a1be7dee?w=400   (bowls)
+https://images.unsplash.com/photo-1544551763-46a013bb70d5?w=400      (aquarium)
+https://images.unsplash.com/photo-1516734212186-a967f81ad0d7?w=400   (grooming)
+https://images.unsplash.com/photo-1514888286974-6c03e2ca1dba?w=400   (collar)
+https://images.unsplash.com/photo-1615497001839-b0a0eac3274c?w=400   (treats)
+https://images.unsplash.com/photo-1582798358481-d199fb7347bb?w=400   (dog treats)
+https://images.unsplash.com/photo-1568640347023-a616a30bc3bd?w=400   (dog food)
+```
+
+---
+
+## 13. Acceptance checklist
+
+- [ ] Catalogue shows only active products, 4/2/1 columns by breakpoint, newest first by default.
+- [ ] Search matches name, description, brand; every other filter combines with AND.
+- [ ] Advanced panel toggles, shows the correct active count, and Clear All resets everything.
+- [ ] Price slider filters on `sale_price || price`.
+- [ ] Radius filter computes real distances and only filters products in known cities.
+- [ ] Sale / Featured / Out-of-stock badges appear exactly as specified.
+- [ ] Add-to-cart works from a card (quantity +1) and from the detail page (chosen quantity).
+- [ ] Logged-out visitors cannot add to cart (buttons disabled).
+- [ ] Cart shows correct lines, stepper deletes at 0, plus is capped at stock.
+- [ ] Subtotal, shipping (free above 100, else 9.99), hint, and total are correct to 2 decimals.
+- [ ] Checkout blocks submission until name, email, phone and address are filled.
+- [ ] Order row contains the item snapshot, address, payment method/status, and `order_status: pending`.
+- [ ] Stock decreases, `total_sold` increases, cart is emptied, success screen appears.
+- [ ] Wishlist heart toggles and persists; seller card links to the public profile.
+- [ ] Product details shows gallery switching, % OFF maths, stock text, features, reviews.
+- [ ] Writing a review recomputes product rating and review count.
+- [ ] Seller can create, edit (price/sale/stock/category/active), and delete products.
+- [ ] Stock badges (In / Low / Out) and summary counts are correct at the 5-unit thresholds.
+- [ ] All empty/loading/not-found states match the copy above.
+- [ ] Fully responsive at 375 / 768 / 1024 / 1440 px.

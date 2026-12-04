@@ -18,6 +18,7 @@ import {
   Check,
 } from 'lucide-react';
 import { Pet, VisitorCameraSnapshot } from '../types';
+import { clinicFetch } from '../services/apiClient';
 
 interface VisitorCameraModalProps {
   isOpen: boolean;
@@ -39,6 +40,7 @@ export const VisitorCameraModal: React.FC<VisitorCameraModalProps> = ({
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
   const [analysisResult, setAnalysisResult] = useState<any>(null);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
   // Android Mobile LAN Configuration
@@ -54,7 +56,7 @@ export const VisitorCameraModal: React.FC<VisitorCameraModalProps> = ({
   // Load saved camera settings from server on mount
   useEffect(() => {
     if (isOpen) {
-      fetch('/api/system/entrance-camera')
+      clinicFetch('/api/system/entrance-camera')
         .then((r) => r.json())
         .then((res) => {
           if (res.success && res.config) {
@@ -74,7 +76,7 @@ export const VisitorCameraModal: React.FC<VisitorCameraModalProps> = ({
     setIsTestingStream(true);
     setStreamSaveSuccess(null);
     try {
-      const res = await fetch('/api/system/entrance-camera', {
+      const res = await clinicFetch('/api/system/entrance-camera', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -86,12 +88,14 @@ export const VisitorCameraModal: React.FC<VisitorCameraModalProps> = ({
         }),
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         setStreamSaveSuccess(`پیکربندی دوربین گوشی اندروید (${phoneIp}:${phonePort}) با موفقیت ذخیره گردید.`);
         setTimeout(() => setStreamSaveSuccess(null), 4000);
+      } else {
+        setCameraError(data.error || 'خطا در ذخیره پیکربندی دوربین.');
       }
     } catch {
-      setStreamSaveSuccess('تنظیمات به صورت محلی ثبت شد.');
+      setCameraError('ارتباط با سرور برای ذخیره تنظیمات دوربین برقرار نشد.');
     } finally {
       setIsTestingStream(false);
     }
@@ -171,9 +175,10 @@ export const VisitorCameraModal: React.FC<VisitorCameraModalProps> = ({
   const analyzeImage = async (imageSrc: string) => {
     setIsAnalyzing(true);
     setAnalysisResult(null);
+    setAnalysisError(null);
 
     try {
-      const res = await fetch('/api/visitor-camera/analyze', {
+      const res = await clinicFetch('/api/visitor-camera/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -182,20 +187,15 @@ export const VisitorCameraModal: React.FC<VisitorCameraModalProps> = ({
         }),
       });
       const data = await res.json();
-      if (data.analysis) {
-        setAnalysisResult(data.analysis);
+      if (!res.ok || !data.success || !data.analysis) {
+        setAnalysisError(
+          data.error || `تحلیل تصویر انجام نشد (HTTP ${res.status}). کلید یا سرویس بینایی بررسی شود.`
+        );
+        return;
       }
-    } catch (err) {
-      console.error('Failed to analyze image:', err);
-      // Fallback
-      setAnalysisResult({
-        summaryDescription: 'مراجعه‌کننده همراه با سگ پامرانین در لابی کلینیک رویت شد.',
-        personDescription: 'آقای جوان با لباس سرمه‌ای',
-        petSpecies: 'سگ',
-        petBreed: 'پامرانین',
-        petColor: 'کرم نسکافه‌ای',
-        matchedPetSuggestion: { id: 'pet-1', name: 'لوسی' },
-      });
+      setAnalysisResult(data.analysis);
+    } catch (err: any) {
+      setAnalysisError(`خطا در برقراری ارتباط با سرویس تحلیل تصویر: ${err?.message || 'نامشخص'}`);
     } finally {
       setIsAnalyzing(false);
     }
@@ -344,7 +344,7 @@ export const VisitorCameraModal: React.FC<VisitorCameraModalProps> = ({
               <div className="absolute inset-0 bg-[#2D3A27]/85 backdrop-blur-xs flex flex-col items-center justify-center text-white">
                 <RefreshCw className="w-10 h-10 animate-spin text-[#D4E0CD] mb-3" />
                 <div className="text-sm font-bold">هوش مصنوعی در حال تحلیل تصویر و تطبیق چهره و نژاد پت...</div>
-                <div className="text-xs text-[#D4E0CD] mt-1">مدل چندوجهی Gemini 3.7 Vision</div>
+                <div className="text-xs text-[#D4E0CD] mt-1">مدل چندوجهی Gemini Vision</div>
               </div>
             )}
           </div>
@@ -506,6 +506,14 @@ export const VisitorCameraModal: React.FC<VisitorCameraModalProps> = ({
             </div>
           )}
 
+          {/* Honest Vision Analysis Error */}
+          {analysisError && (
+            <div role="alert" className="p-4 bg-rose-50 border border-rose-300 text-rose-900 rounded-2xl text-xs font-bold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{analysisError}</span>
+            </div>
+          )}
+
           {/* AI Vision Analysis Output */}
           {analysisResult && (
             <div className="p-5 bg-[#F7F8F3] border-2 border-[#4A6741] rounded-[24px] space-y-4 animate-fadeIn">
@@ -540,24 +548,28 @@ export const VisitorCameraModal: React.FC<VisitorCameraModalProps> = ({
                   <div className="font-bold text-[#2D3A27] mt-0.5">{analysisResult.petColor || 'نامشخص'}</div>
                 </div>
                 <div className="bg-white p-2.5 rounded-xl border border-[#E6E9DF]">
-                  <div className="text-[#5C7457] text-[10px]">شناسه تردد:</div>
-                  <div className="font-mono font-bold text-[#4A6741] mt-0.5">VIS-{Math.floor(Math.random() * 800) + 100}</div>
+                  <div className="text-[#5C7457] text-[10px]">وضعیت تطبیق:</div>
+                  <div className="font-mono font-bold text-[#4A6741] mt-0.5">
+                    {analysisResult.matchedPetSuggestion ? 'تطبیق یافت' : 'مراجع جدید'}
+                  </div>
                 </div>
               </div>
 
               {/* Action Buttons */}
               <div className="pt-2 flex flex-wrap gap-2">
-                {analysisResult.matchedPetSuggestion ? (
+                {analysisResult.matchedPetSuggestion && allPets.some(p => p.id === analysisResult.matchedPetSuggestion.id || p.name.includes(analysisResult.matchedPetSuggestion.name)) ? (
                   <button
                     onClick={() => {
-                      const matched = allPets.find(p => p.id === analysisResult.matchedPetSuggestion.id || p.name.includes(analysisResult.matchedPetSuggestion.name)) || allPets[0];
-                      onSelectPetForReception(matched);
-                      onClose();
+                      const matched = allPets.find(p => p.id === analysisResult.matchedPetSuggestion.id || p.name.includes(analysisResult.matchedPetSuggestion.name));
+                      if (matched) {
+                        onSelectPetForReception(matched);
+                        onClose();
+                      }
                     }}
                     className="flex-1 bg-[#4A6741] hover:bg-[#3D5535] text-white font-bold text-xs py-3 px-4 rounded-xl flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer"
                   >
                     <UserCheck className="w-4 h-4" />
-                    <span>باز کردن پرونده بیمار تطبیق داده شده ({analysisResult.matchedPetSuggestion.name || 'لوسی'})</span>
+                    <span>باز کردن پرونده بیمار تطبیق داده شده ({analysisResult.matchedPetSuggestion.name})</span>
                   </button>
                 ) : (
                   <button

@@ -20,6 +20,7 @@ import {
   CheckCheck,
 } from 'lucide-react';
 import { CollapsibleCard } from '../common/CollapsibleCard';
+import { clinicFetch } from '../../services/apiClient';
 
 interface DevAgentResponse {
   summary: string;
@@ -29,6 +30,7 @@ interface DevAgentResponse {
   testCommand?: string;
   isSelfCheckPassing?: boolean;
   confidenceScore?: number;
+  isError?: boolean;
 }
 
 interface InternalDevAgentPanelProps {
@@ -54,7 +56,7 @@ export const InternalDevAgentPanel: React.FC<InternalDevAgentPanelProps> = ({
     setLastAction(action);
 
     try {
-      const res = await fetch('/api/it/dev-copilot', {
+      const res = await clinicFetch('/api/it/dev-copilot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -66,30 +68,30 @@ export const InternalDevAgentPanel: React.FC<InternalDevAgentPanelProps> = ({
       });
 
       const data = await res.json();
-      if (data.success) {
-        setResponse({
-          summary: data.summary,
-          diagnostic: data.diagnostic,
-          proposedSolution: data.proposedSolution,
-          patchCode: data.patchCode,
-          testCommand: data.testCommand,
-          isSelfCheckPassing: data.isSelfCheckPassing,
-          confidenceScore: data.confidenceScore,
-        });
+      setResponse({
+        summary: data.summary || (res.ok ? 'تحلیل تکمیل شد.' : 'خطا در اجرای درخواست دستیار توسعه'),
+        diagnostic: data.diagnostic || (!res.ok ? `کد وضعیت سرور: HTTP ${res.status}` : ''),
+        proposedSolution: data.proposedSolution || (!res.ok ? 'لطفاً پیکربندی سرویس و کلیدهای سرور را بررسی کنید.' : ''),
+        patchCode: data.patchCode,
+        testCommand: data.testCommand,
+        isSelfCheckPassing: data.isSelfCheckPassing,
+        confidenceScore: data.confidenceScore,
+        isError: !res.ok || !data.success,
+      });
 
-        if (data.integrityDetails) {
-          setIntegrityStatus(data.integrityDetails);
-        }
-        if (data.selfcheckDetails) {
-          setSelfcheckResult(data.selfcheckDetails);
-        }
+      if (data.integrityDetails) {
+        setIntegrityStatus(data.integrityDetails);
+      }
+      if (data.selfcheckDetails) {
+        setSelfcheckResult(data.selfcheckDetails);
       }
     } catch (err: any) {
       setResponse({
         summary: 'خطا در ارتباط با سرور توسعه',
         diagnostic: String(err?.message || err),
-        proposedSolution: 'بررسی لاگ‌های سرور توسعه و پورت ۳۰۰۰',
-        confidenceScore: 50,
+        proposedSolution: 'بررسی وضعیت سرور توسعه و شبکه',
+        confidenceScore: 0,
+        isError: true,
       });
     } finally {
       setIsLoading(false);
@@ -281,11 +283,15 @@ export const InternalDevAgentPanel: React.FC<InternalDevAgentPanelProps> = ({
       {response && (
         <CollapsibleCard
           id="dev-agent-results"
-          title="گزارش تحلیل و راهکار عامل توسعه هسته"
+          title={response.isError ? 'گزارش خطا / عدم پیکربندی دستیار توسعه' : 'گزارش تحلیل و راهکار عامل توسعه هسته'}
           subtitle={response.summary}
-          icon={<Sparkles className="w-4 h-4 text-amber-600" />}
+          icon={response.isError ? <AlertTriangle className="w-4 h-4 text-rose-600" /> : <Sparkles className="w-4 h-4 text-amber-600" />}
           badge={
-            response.confidenceScore ? (
+            response.isError ? (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">
+                ناموفق / نیازمند تنظیم
+              </span>
+            ) : typeof response.confidenceScore === 'number' ? (
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
                 اطمینان: {response.confidenceScore}٪
               </span>
@@ -374,19 +380,21 @@ export const InternalDevAgentPanel: React.FC<InternalDevAgentPanelProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
             <div className="p-3 bg-[#F7F8F3] rounded-2xl border border-[#E6E9DF]">
               <span className="text-[10px] text-[#5C7457] font-bold block">کاربران احراز هویت:</span>
-              <span className="text-sm font-black text-[#2D3A27]">{integrityStatus.userCount || 12} کاربر فعال</span>
+              <span className="text-sm font-black text-[#2D3A27]">{integrityStatus.userCount ?? 0} کاربر</span>
             </div>
             <div className="p-3 bg-[#F7F8F3] rounded-2xl border border-[#E6E9DF]">
-              <span className="text-[10px] text-[#5C7457] font-bold block">سوابق بیماران:</span>
-              <span className="text-sm font-black text-[#2D3A27]">{integrityStatus.patientCount || '۹۱۸۲ رکورد'}</span>
+              <span className="text-[10px] text-[#5C7457] font-bold block">سوابق بیماران واقعی:</span>
+              <span className="text-sm font-black text-[#2D3A27]">{integrityStatus.patientCount ?? 0} پرونده</span>
             </div>
             <div className="p-3 bg-[#F7F8F3] rounded-2xl border border-[#E6E9DF]">
               <span className="text-[10px] text-[#5C7457] font-bold block">نسخه‌های پشتیبان:</span>
-              <span className="text-sm font-black text-[#2D3A27]">{integrityStatus.backupsCount || 3} فایل ایمن</span>
+              <span className="text-sm font-black text-[#2D3A27]">{integrityStatus.backupsCount ?? 0} فایل</span>
             </div>
             <div className="p-3 bg-[#F7F8F3] rounded-2xl border border-[#E6E9DF]">
-              <span className="text-[10px] text-[#5C7457] font-bold block">وضعیت شبکه محلی:</span>
-              <span className="text-sm font-black text-emerald-700">آنلاین و پایدار</span>
+              <span className="text-[10px] text-[#5C7457] font-bold block">موتور پایگاه‌داده:</span>
+              <span className={`text-sm font-black ${integrityStatus.postgresOnline ? 'text-emerald-700' : 'text-amber-700'}`}>
+                {integrityStatus.postgresOnline ? 'PostgreSQL متصل' : 'فایل JSON محلی'}
+              </span>
             </div>
           </div>
         </CollapsibleCard>

@@ -44,20 +44,46 @@ import {
   ApiEndpointTestItem,
   LegacySqlServerInstance,
   LegacySqlDatabaseSchema,
-  LegacyServicePriceItem,
 } from '../../types';
-import {
-  legacySqlServerMockInstances,
-  legacySqlDatabaseSchemas,
-} from '../../data/mockDatabase';
 import { KnowledgeBaseManager } from '../it/KnowledgeBaseManager';
 import { LegacyPricingExtractionPipeline } from '../it/LegacyPricingExtractionPipeline';
 import { PulseInspectionEnginesPanel } from '../it/PulseInspectionEnginesPanel';
 import { ITTaskRoadmapTracker } from '../it/ITTaskRoadmapTracker';
-import { LivingCanvasBackground } from '../common/LivingCanvasBackground';
 import { DeploymentTopologySwitcher } from '../it/DeploymentTopologySwitcher';
 import { LegacyDatabasesConnectorPanel } from '../it/LegacyDatabasesConnectorPanel';
 import { InternalDevAgentPanel } from '../it/InternalDevAgentPanel';
+import { clinicFetch } from '../../services/apiClient';
+
+function normalizeSqlServerInstance(raw: any): LegacySqlServerInstance {
+  const databases: string[] = Array.isArray(raw?.databases)
+    ? raw.databases
+    : Array.isArray(raw?.detectedDatabases)
+      ? raw.detectedDatabases
+      : [];
+  const rawAuth = String(raw?.authType || '').toLowerCase();
+  const authType: 'Windows_NT' | 'SQL_Auth' =
+    rawAuth.includes('windows') ? 'Windows_NT' : 'SQL_Auth';
+  const rawStatus = String(raw?.status || '').toLowerCase();
+  const status: 'online' | 'standby' | 'auth_required' =
+    rawStatus === 'standby' || rawStatus === 'discovered'
+      ? 'standby'
+      : rawStatus === 'auth_required'
+        ? 'auth_required'
+        : 'online';
+  return {
+    id: String(raw?.id || `srv-${Date.now()}`),
+    instanceName: String(raw?.instanceName || raw?.serverName || 'SQL-SERVER\\SQLEXPRESS'),
+    serverHost: String(raw?.serverHost || raw?.hostIp || '127.0.0.1'),
+    port: Number(raw?.port) || 1433,
+    engineVersion: String(raw?.engineVersion || raw?.version || 'Microsoft SQL Server'),
+    authType,
+    defaultDatabase: String(raw?.defaultDatabase || databases[0] || 'VetClinicDB_2019'),
+    databases,
+    status,
+    responseTimeMs: Number(raw?.responseTimeMs ?? raw?.lastPingMs ?? 0),
+    lastPing: String(raw?.lastPing || 'هم‌اکنون'),
+  };
+}
 
 interface ItDeveloperIdeTabProps {
   files: DevIdeFile[];
@@ -124,6 +150,7 @@ export const ItDeveloperIdeTab: React.FC<ItDeveloperIdeTabProps> = ({
   const [isAIGenerating, setIsAIGenerating] = useState<boolean>(false);
   const [latestGeneratedCode, setLatestGeneratedCode] = useState<string | null>(null);
   const [latestExplanation, setLatestExplanation] = useState<string | null>(null);
+  const [aiErrorMsg, setAiErrorMsg] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
 
   // Database Management State
@@ -131,21 +158,25 @@ export const ItDeveloperIdeTab: React.FC<ItDeveloperIdeTabProps> = ({
   const [isSeedingLoading, setIsSeedingLoading] = useState<boolean>(false);
   const [dbActionNotification, setDbActionNotification] = useState<string | null>(null);
 
-  // SQL Server Explorer State
-  const [sqlSearchTarget, setSqlSearchTarget] = useState<string>('192.168.1.50');
-  const [sqlServerNameQuery, setSqlServerNameQuery] = useState<string>('VET-LEGACY-SRV');
+  // SQL Server Explorer State (No mock defaults)
+  const [sqlSearchTarget, setSqlSearchTarget] = useState<string>('192.168.137.22');
+  const [sqlServerNameQuery, setSqlServerNameQuery] = useState<string>('ncase3');
   const [isSearchingSql, setIsSearchingSql] = useState<boolean>(false);
-  const [discoveredServers, setDiscoveredServers] = useState<LegacySqlServerInstance[]>(legacySqlServerMockInstances);
-  const [selectedServerId, setSelectedServerId] = useState<string>('srv-mssql-1');
-  const [selectedDbName, setSelectedDbName] = useState<string>('VetClinicDB_2019');
-  const [selectedTables, setSelectedTables] = useState<string[]>(['tbl_Patients', 'tbl_Owners', 'tbl_Visits']);
+  const [discoveredServers, setDiscoveredServers] = useState<LegacySqlServerInstance[]>([]);
+  const [selectedServerId, setSelectedServerId] = useState<string>('');
+  const [selectedDbName, setSelectedDbName] = useState<string>('');
+  const [selectedTables, setSelectedTables] = useState<string[]>([]);
+  const [liveSchema, setLiveSchema] = useState<LegacySqlDatabaseSchema | null>(null);
+  const [isLoadingSchema, setIsLoadingSchema] = useState<boolean>(false);
+  const [sqlErrorMsg, setSqlErrorMsg] = useState<string | null>(null);
+  const [sqlDiagnostics, setSqlDiagnostics] = useState<any>(null);
   const [isExtractingTables, setIsExtractingTables] = useState<boolean>(false);
   const [extractedResultJson, setExtractedResultJson] = useState<string | null>(null);
   const [extractedRecordsCount, setExtractedRecordsCount] = useState<number>(0);
   const [showExtractSuccessModal, setShowExtractSuccessModal] = useState<boolean>(false);
 
-  const activeServer = discoveredServers.find((s) => s.id === selectedServerId) || discoveredServers[0];
-  const activeSchema: LegacySqlDatabaseSchema = legacySqlDatabaseSchemas[selectedDbName] || legacySqlDatabaseSchemas['VetClinicDB_2019'];
+  const activeServer = discoveredServers.find((s) => s.id === selectedServerId) || discoveredServers[0] || null;
+  const activeSchema = liveSchema;
 
   // Sync state when active file switches
   const handleSelectFile = (fileId: string) => {
@@ -154,7 +185,7 @@ export const ItDeveloperIdeTab: React.FC<ItDeveloperIdeTabProps> = ({
         const next = files.find((f) => f.id === fileId);
         if (next) {
           setActiveFileId(next.id);
-          setCurrentCode(next.content);
+          setCurrentCode(next.content || '');
           setHasUnsavedChanges(false);
         }
       }
@@ -162,7 +193,7 @@ export const ItDeveloperIdeTab: React.FC<ItDeveloperIdeTabProps> = ({
       const next = files.find((f) => f.id === fileId);
       if (next) {
         setActiveFileId(next.id);
-        setCurrentCode(next.content);
+        setCurrentCode(next.content || '');
         setHasUnsavedChanges(false);
       }
     }
@@ -197,105 +228,45 @@ export const ItDeveloperIdeTab: React.FC<ItDeveloperIdeTabProps> = ({
     setNewFileName('');
   };
 
-  const handleSendAIPrompt = (promptText?: string) => {
+  const handleSendAIPrompt = async (promptText?: string) => {
     const textToRun = promptText || aiPromptInput;
     if (!textToRun.trim() || !activeFile) return;
 
     setIsAIGenerating(true);
     setLatestGeneratedCode(null);
     setLatestExplanation(null);
+    setAiErrorMsg(null);
 
-    // If the prompt is asking to find SQL server, automatically provide helper and switch to SQL explorer
-    if (textToRun.includes('اس_کیو_ال') || textToRun.includes('اس کیو ال') || textToRun.includes('sql') || textToRun.includes('SQL') || textToRun.includes('دیتابیس قدیم')) {
-      setTimeout(() => {
-        const generated = `/**
- * Discovered Legacy SQL Server Instance: VET-LEGACY-SRV\\SQLEXPRESS (192.168.1.50:1433)
- * Target Legacy Database: VetClinicDB_2019
- * Target Tables: tbl_Patients (1,850 rows), tbl_Owners (1,420 rows), tbl_Visits (4,210 rows)
- */
-import { extractLegacyTables } from '/src/legacy/sqlServerBridge';
-
-export async function fetchAndExportLegacyVetData() {
-  const result = await extractLegacyTables('srv-mssql-1', 'VetClinicDB_2019', [
-    'tbl_Patients',
-    'tbl_Owners',
-    'tbl_Visits'
-  ]);
-  console.log('[MSSQL Agent] Extracted', result.totalRecords, 'records. Ready for migration pipeline.');
-  return result;
-}`;
-        setLatestGeneratedCode(generated);
-        setLatestExplanation('ایجنت توسعه‌دهنده به سرور SQL Server قدیمی با نام VET-LEGACY-SRV و دیتابیس VetClinicDB_2019 متصل شد. جداول بیماران، سرپرستان و ویزیت‌ها شناسایی شدند. شما می‌توانید از تب «کاشف دیتابیس SQL Server قدیمی» جداول را مستقیماً استخراج و به جیسون تبدیل فرمایید.');
-        setIsAIGenerating(false);
+    try {
+      const res = await clinicFetch('/api/it/dev-copilot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: textToRun,
+          action: 'generate_patch',
+          targetModule: 'general',
+          activeFile: activeFile.name,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setLatestGeneratedCode(data.patchCode || '');
+        setLatestExplanation(
+          [data.summary, data.diagnostic, data.proposedSolution].filter(Boolean).join('\n\n')
+        );
         onExecuteAIPrompt(textToRun, activeFile.id);
-      }, 800);
-      return;
-    }
-
-    setTimeout(() => {
-      let generated = '';
-      let explanation = '';
-
-      if (textToRun.includes('بیعانه') || textToRun.includes('جراحی') || textToRun.includes('تایید')) {
-        generated = `/**
- * Generated by VetCloud AI Developer Agent
- * Auto verifies deposit payment before admitting patient to Surgery Queue
- */
-export function validateSurgeryDepositRequirement(appointment: {
-  serviceType: string;
-  depositStatus: string;
-  depositAmount: number;
-}) {
-  const isSurgery = appointment.serviceType.includes('جراحی') || appointment.serviceType.includes('عقیم');
-  if (isSurgery && appointment.depositStatus !== 'paid') {
-    return {
-      allowed: false,
-      missingDepositToman: 2000000,
-      paymentGateUrl: 'https://pay.vetcloud.ir/dep/surg-auto',
-      noticePersian: 'ورود به صف جراحی منوط به واریز بیعانه ۲ میلیون تومانی است.'
-    };
-  }
-  return { allowed: true, missingDepositToman: 0 };
-}`;
-        explanation = 'ماژول بررسی وضعیت پرداخت بیعانه جراحی تولید شد. این تابع نوبت را ارزیابی کرده و در صورت عدم پرداخت مانع تایید نهایی و اختصاص اتاق عمل می‌شود.';
-      } else if (textToRun.includes('کسر') || textToRun.includes('فاکتور')) {
-        generated = `/**
- * Deducts pre-paid deposit from the final cashier invoice
- */
-export function calculateInvoiceWithDeposit(itemsTotal: number, depositPaidToman: number, discountToman: number = 0) {
-  const subtotal = Math.max(0, itemsTotal - discountToman);
-  const finalPayable = Math.max(0, subtotal - depositPaidToman);
-
-  return {
-    subtotal,
-    depositDeducted: depositPaidToman,
-    finalPayable,
-    isFullyCoveredByDeposit: finalPayable === 0,
-    receiptLine: depositPaidToman > 0 ? \`کسر پیش‌پرداخت بیعانه: -\${depositPaidToman.toLocaleString('fa-IR')} تومان\` : null
-  };
-}`;
-        explanation = 'اسکریپت کسر خودکار بیعانه از جمع کل فاکتور تدوین شد و ردیف مربوط به رسید صندوق را ایجاد می‌کند.';
       } else {
-        generated = `/**
- * VetCloud Logic Extension
- * Prompt: ${textToRun}
- */
-export async function executeCustomLogicEngine(context: Record<string, any>) {
-  console.log('[Dev Engine] Executing dynamic rule:', context);
-  return {
-    success: true,
-    timestamp: new Date().toISOString(),
-    processedPayload: context
-  };
-}`;
-        explanation = `کد برای درخواست «${textToRun}» تولید شد و آماده اعمال بر روی ساختار ماژولار پروژه است.`;
+        setAiErrorMsg(
+          [data.summary, data.diagnostic, data.proposedSolution]
+            .filter(Boolean)
+            .join(' — ') || `درخواست هوش مصنوعی ناموفق بود (HTTP ${res.status})`
+        );
       }
-
-      setLatestGeneratedCode(generated);
-      setLatestExplanation(explanation);
+    } catch (err: any) {
+      setAiErrorMsg(String(err?.message || 'خطا در برقراری ارتباط با سرور توسعه'));
+    } finally {
       setIsAIGenerating(false);
-      onExecuteAIPrompt(textToRun, activeFile.id);
-    }, 900);
+    }
   };
 
   const handleApplyToActiveFile = () => {
@@ -324,11 +295,43 @@ export async function executeCustomLogicEngine(context: Record<string, any>) {
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
-  // SQL Server Discovery Action
+  const fetchSqlSchema = async (host: string, dbName: string) => {
+    if (!host) return;
+    setIsLoadingSchema(true);
+    try {
+      const params = new URLSearchParams({ host });
+      if (dbName) params.set('dbName', dbName);
+      const res = await clinicFetch(`/api/legacy/sql/schema?${params.toString()}`);
+      const data = await res.json();
+      if (res.ok && data.success && Array.isArray(data.tables)) {
+        setLiveSchema({
+          databaseName: data.databaseName || dbName,
+          collation: data.collation || 'Persian_100_CI_AI',
+          sizeMb: data.sizeMb || 0,
+          tables: data.tables,
+        });
+        setSqlErrorMsg(null);
+        setSqlDiagnostics(null);
+      } else {
+        setLiveSchema(null);
+        setSqlErrorMsg(data.error || `دریافت اسکیما ناموفق بود (HTTP ${res.status}).`);
+        setSqlDiagnostics(data.diagnostics || null);
+      }
+    } catch (err: any) {
+      setLiveSchema(null);
+      setSqlErrorMsg(`خطا در استعلام اسکیما: ${err?.message || err}`);
+    } finally {
+      setIsLoadingSchema(false);
+    }
+  };
+
+  // SQL Server Discovery Action (Real TCP probe — zero mock fallback)
   const handleDiscoverSqlServers = async () => {
     setIsSearchingSql(true);
+    setSqlErrorMsg(null);
+    setSqlDiagnostics(null);
     try {
-      const res = await fetch('/api/legacy/sql/discover', {
+      const res = await clinicFetch('/api/legacy/sql/discover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -337,75 +340,58 @@ export async function executeCustomLogicEngine(context: Record<string, any>) {
         }),
       });
       const data = await res.json();
-      if (data.instances && data.instances.length > 0) {
-        setDiscoveredServers(data.instances);
-        setSelectedServerId(data.instances[0].id);
+      if (res.ok && data.success && Array.isArray(data.instances) && data.instances.length > 0) {
+        const normalized = data.instances.map(normalizeSqlServerInstance);
+        setDiscoveredServers(normalized);
+        setSelectedServerId(normalized[0].id);
+        const targetDb = normalized[0].databases[0] || '';
+        setSelectedDbName(targetDb);
+        await fetchSqlSchema(normalized[0].serverHost, targetDb);
+      } else {
+        setDiscoveredServers([]);
+        setSelectedServerId('');
+        setSelectedDbName('');
+        setLiveSchema(null);
+        setSqlErrorMsg(data.error || `سرور SQL Server در آدرس ${sqlSearchTarget} یافت نشد.`);
+        setSqlDiagnostics(data.diagnostics || null);
       }
-    } catch {
-      // Fallback to rich mock instances
-      setDiscoveredServers(legacySqlServerMockInstances);
+    } catch (err: any) {
+      setDiscoveredServers([]);
+      setSelectedServerId('');
+      setLiveSchema(null);
+      setSqlErrorMsg(`خطای شبکه در کاشف SQL Server: ${err?.message || err}`);
     } finally {
       setIsSearchingSql(false);
     }
   };
 
-  // SQL Tables Extraction Action
+  // SQL Tables Extraction Action (Strict server check — zero fake records)
   const handleExtractSqlTables = async () => {
     setIsExtractingTables(true);
+    setSqlErrorMsg(null);
+    setSqlDiagnostics(null);
     try {
-      const res = await fetch('/api/legacy/sql/extract', {
+      const res = await clinicFetch('/api/legacy/sql/extract', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           instanceId: selectedServerId,
+          serverHost: activeServer?.serverHost || sqlSearchTarget,
           databaseName: selectedDbName,
           tables: selectedTables,
         }),
       });
       const data = await res.json();
-      setExtractedResultJson(data.extractedJson);
-      setExtractedRecordsCount(data.totalRecords || 7);
-      setShowExtractSuccessModal(true);
-    } catch {
-      const fallbackJson = JSON.stringify(
-        [
-          {
-            petName: 'تامی (قدیمی)',
-            species: 'سگ',
-            breed: 'پودل عروسکی',
-            owner: 'مهندس رضایی',
-            phone: '09121112233',
-            microchip: '985141009876543',
-            lastVisit: '1398/11/15',
-            diagnosis: 'گاستریت حاد و سرم‌تراپی',
-          },
-          {
-            petName: 'برفی',
-            species: 'گربه',
-            breed: 'پرشین کت سفید',
-            owner: 'سرکار خانم شمس',
-            phone: '09355554433',
-            microchip: '985141005544332',
-            lastVisit: '1399/08/22',
-            diagnosis: 'اصلاح نمد مویی و مالت‌تراپی گوارش',
-          },
-          {
-            petName: 'رکس',
-            species: 'سگ',
-            breed: 'ژرمن شپرد',
-            owner: 'دکتر فرشید کاظمیان',
-            phone: '09127773322',
-            microchip: '985141008877665',
-            lastVisit: '1400/01/18',
-            diagnosis: 'رادیوگرافی هیپ دیسپلازی و گلوکوزامین',
-          },
-        ],
-        null,
-        2
-      );
-      setExtractedResultJson(fallbackJson);
-      setExtractedRecordsCount(3);
-      setShowExtractSuccessModal(true);
+      if (res.ok && data.success && data.extractedJson) {
+        setExtractedResultJson(data.extractedJson);
+        setExtractedRecordsCount(data.totalRecords || 0);
+        setShowExtractSuccessModal(true);
+      } else {
+        setSqlErrorMsg(data.error || `استخراج جداول ناموفق بود (HTTP ${res.status}).`);
+        setSqlDiagnostics(data.diagnostics || null);
+      }
+    } catch (err: any) {
+      setSqlErrorMsg(`خطا در برقراری ارتباط هنگام استخراج داده: ${err?.message || err}`);
     } finally {
       setIsExtractingTables(false);
     }
@@ -422,43 +408,45 @@ export async function executeCustomLogicEngine(context: Record<string, any>) {
   const handleConfirmWipeDatabase = async () => {
     setIsClearModalOpen(false);
     try {
-      await fetch('/api/dev/database/clear', {
+      const res = await clinicFetch('/api/dev/database/clear', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ preserveAdminUsers: true }),
       });
-      if (onClearDatabase) {
-        onClearDatabase();
+      const data = await res.json();
+      if (res.ok && data.success) {
+        if (onClearDatabase) onClearDatabase();
+        setDbActionNotification(data.message || 'پایگاه‌داده کلینیک با موفقیت خالی شد.');
+      } else {
+        setDbActionNotification(data.error || 'خطا در پاکسازی پایگاه‌داده');
       }
-      setDbActionNotification('پایگاه‌داده کلینیک با موفقیت به طور کامل خالی شد (Ready for Clean Testing).');
-      setTimeout(() => setDbActionNotification(null), 4000);
     } catch {
-      if (onClearDatabase) onClearDatabase();
-      setDbActionNotification('پایگاه‌داده تخلیه گردید.');
-      setTimeout(() => setDbActionNotification(null), 4000);
+      setDbActionNotification('ارتباط با سرور برای پاکسازی پایگاه‌داده برقرار نشد.');
     }
+    setTimeout(() => setDbActionNotification(null), 4000);
   };
 
-  // Database Seed Action
+  // Database Baseline Sync Action
   const handleSeedSampleDatabase = async () => {
     setIsSeedingLoading(true);
     try {
-      await fetch('/api/dev/database/seed', {
+      const res = await clinicFetch('/api/dev/database/seed', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ countPerTable: 7 }),
+        body: JSON.stringify({}),
       });
-      if (onSeedDatabase) {
-        onSeedDatabase();
+      const data = await res.json();
+      if (res.ok && data.success) {
+        if (onSeedDatabase) onSeedDatabase();
+        setDbActionNotification(data.message || 'اطلاعات پایه و خدمات رسمی کلینیک همگام‌سازی شد.');
+      } else {
+        setDbActionNotification(data.error || 'خطا در همگام‌سازی اطلاعات پایه');
       }
-      setDbActionNotification('۷ رکورد غنی و واقعی برای تمام جداول و سناریوهای کلینیک بارگذاری شد.');
-      setTimeout(() => setDbActionNotification(null), 4000);
     } catch {
-      if (onSeedDatabase) onSeedDatabase();
-      setDbActionNotification('داده‌های آزمایشی بارگذاری شدند.');
-      setTimeout(() => setDbActionNotification(null), 4000);
+      setDbActionNotification('ارتباط با سرور برای همگام‌سازی پایه برقرار نشد.');
     } finally {
       setIsSeedingLoading(false);
+      setTimeout(() => setDbActionNotification(null), 4000);
     }
   };
 
@@ -786,7 +774,7 @@ export async function executeCustomLogicEngine(context: Record<string, any>) {
             {/* Editor Textarea with Line Numbers */}
             <div className="relative flex-1 p-4 bg-[#1E1E1E]">
               <textarea
-                value={currentCode}
+                value={currentCode ?? ''}
                 onChange={handleCodeChange}
                 rows={18}
                 dir="ltr"
@@ -906,6 +894,24 @@ export async function executeCustomLogicEngine(context: Record<string, any>) {
             </div>
           </div>
 
+          {/* SQL Explorer Error / Diagnostics Banner */}
+          {sqlErrorMsg && (
+            <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs space-y-2">
+              <div className="flex items-start gap-2 font-black">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{sqlErrorMsg}</span>
+              </div>
+              {sqlDiagnostics && (
+                <pre
+                  dir="ltr"
+                  className="bg-white/85 border border-rose-200 rounded-xl p-2.5 text-[11px] font-mono text-rose-950 overflow-x-auto"
+                >
+                  {JSON.stringify(sqlDiagnostics, null, 2)}
+                </pre>
+              )}
+            </div>
+          )}
+
           {/* Discovered Instances & Database Schema Explorer */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Server & Database List */}
@@ -914,72 +920,88 @@ export async function executeCustomLogicEngine(context: Record<string, any>) {
               <div className="bg-white p-5 rounded-3xl border border-[#E6E9DF] shadow-xs space-y-3">
                 <div className="flex items-center justify-between pb-2 border-b border-[#E6E9DF]">
                   <span className="text-xs font-black text-[#2D3A27]">نمونه‌های کشف‌شده در شبکه:</span>
-                  <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-lg">
-                    {discoveredServers.length} سرور فعال
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-lg ${
+                      discoveredServers.length > 0
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {discoveredServers.length} سرور پاسخگو
                   </span>
                 </div>
 
                 <div className="space-y-2">
-                  {discoveredServers.map((srv) => {
-                    const isSelected = srv.id === selectedServerId;
-                    return (
-                      <button
-                        key={srv.id}
-                        onClick={() => {
-                          setSelectedServerId(srv.id);
-                          if (srv.detectedDatabases && srv.detectedDatabases.length > 0) {
-                            setSelectedDbName(srv.detectedDatabases[0]);
-                          }
-                        }}
-                        className={`w-full text-right p-3 rounded-2xl border transition-all cursor-pointer flex flex-col space-y-1.5 ${
-                          isSelected
-                            ? 'bg-[#4A6741] text-white border-[#4A6741] shadow-xs'
-                            : 'bg-[#F7F8F3] hover:bg-[#E6E9DF] text-[#2D3A27] border-[#E6E9DF]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono text-xs font-bold truncate">{srv.serverName}</span>
-                          <span
-                            className={`text-[9px] px-1.5 py-0.5 rounded-md font-mono ${
-                              isSelected ? 'bg-white/20 text-white' : 'bg-[#E6E9DF] text-[#5C7457]'
-                            }`}
-                          >
-                            {srv.hostIp}:{srv.port}
-                          </span>
-                        </div>
-                        <div
-                          className={`text-[11px] truncate ${isSelected ? 'text-[#D4E0CD]' : 'text-[#5C7457]'}`}
+                  {discoveredServers.length === 0 ? (
+                    <div className="p-4 rounded-2xl bg-[#F7F8F3] border border-[#E6E9DF] text-xs text-[#5C7457] text-center leading-relaxed">
+                      هنوز سروری با تست واقعی TCP شناسایی نشده است. برای پویش پورت ۱۴۳۳ میزبان هدف، دکمه «جستجو و کشف SQL Server» را بزنید.
+                    </div>
+                  ) : (
+                    discoveredServers.map((srv) => {
+                      const isSelected = srv.id === selectedServerId;
+                      const dbs = srv.databases || [];
+                      return (
+                        <button
+                          key={srv.id}
+                          onClick={() => {
+                            setSelectedServerId(srv.id);
+                            const nextDb = dbs[0] || '';
+                            setSelectedDbName(nextDb);
+                            fetchSqlSchema(srv.serverHost, nextDb);
+                          }}
+                          className={`w-full text-right p-3 rounded-2xl border transition-all cursor-pointer flex flex-col space-y-1.5 ${
+                            isSelected
+                              ? 'bg-[#4A6741] text-white border-[#4A6741] shadow-xs'
+                              : 'bg-[#F7F8F3] hover:bg-[#E6E9DF] text-[#2D3A27] border-[#E6E9DF]'
+                          }`}
                         >
-                          {srv.version}
-                        </div>
-                        <div className="flex items-center justify-between pt-1 text-[10px]">
-                          <span className={isSelected ? 'text-[#D4E0CD]' : 'text-[#5C7457]'}>
-                            پایگاه‌های داده: {srv.databasesCount}
-                          </span>
-                          <span className="flex items-center gap-1 text-emerald-400 font-bold">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-                            {srv.lastPingMs}ms
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })}
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-xs font-bold truncate">{srv.instanceName}</span>
+                            <span
+                              className={`text-[9px] px-1.5 py-0.5 rounded-md font-mono shrink-0 ${
+                                isSelected ? 'bg-white/20 text-white' : 'bg-[#E6E9DF] text-[#5C7457]'
+                              }`}
+                            >
+                              {srv.serverHost}:{srv.port}
+                            </span>
+                          </div>
+                          <div
+                            className={`text-[11px] truncate ${isSelected ? 'text-[#D4E0CD]' : 'text-[#5C7457]'}`}
+                          >
+                            {srv.engineVersion}
+                          </div>
+                          <div className="flex items-center justify-between pt-1 text-[10px]">
+                            <span className={isSelected ? 'text-[#D4E0CD]' : 'text-[#5C7457]'}>
+                              پایگاه‌های داده: {dbs.length}
+                            </span>
+                            <span className="flex items-center gap-1 text-emerald-400 font-bold">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                              {srv.responseTimeMs}ms
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
                 </div>
               </div>
 
               {/* Database Selector for selected instance */}
-              {activeServer && (
+              {activeServer && (activeServer.databases || []).length > 0 && (
                 <div className="bg-white p-5 rounded-3xl border border-[#E6E9DF] shadow-xs space-y-3">
                   <div className="text-xs font-black text-[#2D3A27]">
                     انتخاب دیتابیس برای استخراج اطلاعات:
                   </div>
                   <div className="space-y-1.5">
-                    {activeServer.detectedDatabases.map((dbName) => {
+                    {(activeServer.databases || []).map((dbName) => {
                       const isSelected = dbName === selectedDbName;
                       return (
                         <button
                           key={dbName}
-                          onClick={() => setSelectedDbName(dbName)}
+                          onClick={() => {
+                            setSelectedDbName(dbName);
+                            fetchSqlSchema(activeServer.serverHost, dbName);
+                          }}
                           className={`w-full text-right px-3 py-2.5 rounded-2xl text-xs font-mono transition-all flex items-center justify-between cursor-pointer ${
                             isSelected
                               ? 'bg-[#2D3A27] text-white font-bold shadow-xs'
@@ -1007,84 +1029,99 @@ export async function executeCustomLogicEngine(context: Record<string, any>) {
                     <div className="flex items-center gap-2">
                       <Table className="w-4 h-4 text-[#4A6741]" />
                       <h4 className="text-sm font-black text-[#2D3A27]">
-                        ساختار جداول دیتابیس: <span className="font-mono text-[#4A6741]">{selectedDbName}</span>
+                        ساختار جداول دیتابیس:{' '}
+                        <span className="font-mono text-[#4A6741]">{selectedDbName || 'نامشخص'}</span>
                       </h4>
                     </div>
-                    <p className="text-[11px] text-[#5C7457] mt-0.5">
-                      کلاسیفیکیشن: {activeSchema?.collation || 'Persian_100_CI_AI'} | حجم تقریبی: {activeSchema?.sizeMb || 648}MB
-                    </p>
+                    {activeSchema && (
+                      <p className="text-[11px] text-[#5C7457] mt-0.5">
+                        کلاسیفیکیشن: {activeSchema.collation} | حجم: {activeSchema.sizeMb}MB
+                      </p>
+                    )}
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() =>
-                        setSelectedTables(activeSchema?.tables?.map((t) => t.tableName) || [])
-                      }
-                      className="text-[11px] text-[#4A6741] hover:underline font-bold"
-                    >
-                      انتخاب همه
-                    </button>
-                    <span className="text-[#5C7457]">|</span>
-                    <button
-                      onClick={() => setSelectedTables([])}
-                      className="text-[11px] text-[#5C7457] hover:underline"
-                    >
-                      لغو انتخاب
-                    </button>
-                  </div>
-                </div>
-
-                {/* Table List with Column Previews */}
-                <div className="space-y-3">
-                  {activeSchema?.tables?.map((table) => {
-                    const isChecked = selectedTables.includes(table.tableName);
-                    return (
-                      <div
-                        key={table.tableName}
-                        className={`p-4 rounded-2xl border transition-all ${
-                          isChecked
-                            ? 'bg-[#F7F8F3] border-[#4A6741]/40 shadow-xs'
-                            : 'bg-white border-[#E6E9DF] opacity-75'
-                        }`}
+                  {activeSchema && activeSchema.tables.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() =>
+                          setSelectedTables(activeSchema.tables.map((t) => t.tableName))
+                        }
+                        className="text-[11px] text-[#4A6741] hover:underline font-bold"
                       >
-                        <div className="flex items-center justify-between pb-2 border-b border-[#E6E9DF]/60">
-                          <label className="flex items-center gap-2.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={() => toggleTableSelection(table.tableName)}
-                              className="w-4 h-4 rounded text-[#4A6741] focus:ring-[#4A6741]"
-                            />
-                            <span className="font-mono text-xs font-bold text-[#2D3A27]">
-                              {table.tableName}
-                            </span>
-                          </label>
-
-                          <span className="text-[11px] font-mono bg-white px-2 py-0.5 rounded-lg border border-[#E6E9DF] text-[#5C7457] font-bold">
-                            {table.rowCount.toLocaleString('fa-IR')} رکورد
-                          </span>
-                        </div>
-
-                        {/* Columns Badges */}
-                        <div className="flex flex-wrap gap-1.5 mt-2.5">
-                          {table.columns.map((col) => (
-                            <span
-                              key={col.name}
-                              className={`text-[10px] font-mono px-2 py-0.5 rounded-md border ${
-                                col.isPrimaryKey
-                                  ? 'bg-amber-50 text-amber-900 border-amber-300 font-bold'
-                                  : 'bg-white text-[#5C7457] border-[#E6E9DF]'
-                              }`}
-                            >
-                              {col.name} ({col.dataType || 'nvarchar'})
-                              {col.isPrimaryKey && ' 🔑'}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })}
+                        انتخاب همه
+                      </button>
+                      <span className="text-[#5C7457]">|</span>
+                      <button
+                        onClick={() => setSelectedTables([])}
+                        className="text-[11px] text-[#5C7457] hover:underline"
+                      >
+                        لغو انتخاب
+                      </button>
+                    </div>
+                  )}
                 </div>
+
+                {/* Table List or Honest Empty State */}
+                {isLoadingSchema ? (
+                  <div className="p-8 text-center text-xs text-[#5C7457] flex items-center justify-center gap-2">
+                    <RefreshCw className="w-4 h-4 animate-spin text-[#4A6741]" />
+                    <span>در حال استعلام ساختار جداول از سرور SQL...</span>
+                  </div>
+                ) : !activeSchema || activeSchema.tables.length === 0 ? (
+                  <div className="p-6 rounded-2xl bg-[#F7F8F3] border border-[#E6E9DF] text-xs text-[#5C7457] leading-relaxed">
+                    جداولی برای نمایش بارگذاری نشده است. خواندن ساختار واقعی جداول نیازمند دسترسی شبکه به سرور SQL Server و پل ویندوزی احراز هویت‌شده است.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {activeSchema.tables.map((table) => {
+                      const isChecked = selectedTables.includes(table.tableName);
+                      return (
+                        <div
+                          key={table.tableName}
+                          className={`p-4 rounded-2xl border transition-all ${
+                            isChecked
+                              ? 'bg-[#F7F8F3] border-[#4A6741]/40 shadow-xs'
+                              : 'bg-white border-[#E6E9DF] opacity-75'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between pb-2 border-b border-[#E6E9DF]/60">
+                            <label className="flex items-center gap-2.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleTableSelection(table.tableName)}
+                                className="w-4 h-4 rounded text-[#4A6741] focus:ring-[#4A6741]"
+                              />
+                              <span className="font-mono text-xs font-bold text-[#2D3A27]">
+                                {table.tableName}
+                              </span>
+                            </label>
+
+                            <span className="text-[11px] font-mono bg-white px-2 py-0.5 rounded-lg border border-[#E6E9DF] text-[#5C7457] font-bold">
+                              {(table.rowCount ?? 0).toLocaleString('fa-IR')} رکورد
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5 mt-2.5">
+                            {(table.columns || []).map((col) => (
+                              <span
+                                key={col.name}
+                                className={`text-[10px] font-mono px-2 py-0.5 rounded-md border ${
+                                  col.isPrimaryKey
+                                    ? 'bg-amber-50 text-amber-900 border-amber-300 font-bold'
+                                    : 'bg-white text-[#5C7457] border-[#E6E9DF]'
+                                }`}
+                              >
+                                {col.name} ({col.dataType || (col as any).type || 'nvarchar'})
+                                {col.isPrimaryKey && ' 🔑'}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {/* Extraction Button */}
                 <div className="pt-4 border-t border-[#E6E9DF] flex items-center justify-between">
@@ -1094,7 +1131,7 @@ export async function executeCustomLogicEngine(context: Record<string, any>) {
 
                   <button
                     onClick={handleExtractSqlTables}
-                    disabled={isExtractingTables || selectedTables.length === 0}
+                    disabled={isExtractingTables || !activeServer}
                     className="bg-[#4A6741] hover:bg-[#3D5535] text-white px-5 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shadow-xs transition-all active:scale-95 cursor-pointer disabled:opacity-50"
                   >
                     {isExtractingTables ? (
@@ -1158,7 +1195,7 @@ export async function executeCustomLogicEngine(context: Record<string, any>) {
             </div>
           </div>
 
-          {/* Card 2: Seed Sample Data (7 items per table) */}
+          {/* Card 2: Sync Official Clinic Catalog & Baseline */}
           <div className="bg-white p-6 rounded-3xl border border-[#E6E9DF] shadow-xs space-y-4 flex flex-col justify-between">
             <div className="space-y-3">
               <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold">
@@ -1166,24 +1203,11 @@ export async function executeCustomLogicEngine(context: Record<string, any>) {
               </div>
               <div>
                 <h3 className="text-base font-black text-[#2D3A27]">
-                  ۲. پر کردن داده‌های آزمایشی استاندارد (Seed 7 Rich Scenarios)
+                  ۲. همگام‌سازی اطلاعات پایه و کاتالوگ خدمات کلینیک
                 </h3>
                 <p className="text-xs text-[#5C7457] leading-relaxed mt-1">
-                  تزریق ۷ مورد داده آزمایشی در تمام جداول سیستم جهت شبیه‌سازی سناریوهای واقعی درمان، نوبت‌دهی بیعانه جراحی، پانسیون VIP، باشگاه مشتریان و پت‌شاپ هوشمند.
+                  بازنشانی اطلاعات پروفایل کلینیک و فهرست رسمی خدمات بدون ایجاد هیچ‌گونه پرونده یا فاکتور نمایشی.
                 </p>
-              </div>
-
-              <div className="p-3.5 bg-emerald-50/60 border border-emerald-200 rounded-2xl text-xs text-emerald-900 space-y-1">
-                <div className="font-bold flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  <span>شامل سناریوهای تست:</span>
-                </div>
-                <ul className="list-disc list-inside space-y-0.5 text-[11px]">
-                  <li>سگ‌ها، گربه‌ها، پرندگان زینتی، خرگوش لوپ و خزندگان اگزاتیک</li>
-                  <li>نوبت‌های جراحی بیعانه‌دار و تسویه‌شده در فاکتور صندوق</li>
-                  <li>داروهای پرمصرف و مکمل‌ها با تحلیل دوز مصرفی و هشدارهای مسمومیت</li>
-                  <li>سطوح ۴ گانه باشگاه وفاداری (برنزی، نقره‌ای، طلایی و VIP)</li>
-                </ul>
               </div>
             </div>
 
@@ -1196,12 +1220,12 @@ export async function executeCustomLogicEngine(context: Record<string, any>) {
                 {isSeedingLoading ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>در حال تزریق داده‌های تستی...</span>
+                    <span>در حال همگام‌سازی...</span>
                   </>
                 ) : (
                   <>
                     <Zap className="w-4 h-4" />
-                    <span>بارگذاری ۷ نمونه برای تمام جداول و سناریوها</span>
+                    <span>همگام‌سازی پروفایل و خدمات رسمی کلینیک</span>
                   </>
                 )}
               </button>
@@ -1418,7 +1442,7 @@ export async function executeCustomLogicEngine(context: Record<string, any>) {
             </div>
 
             <p className="text-xs text-[#5C7457] leading-relaxed">
-              آیا اطمینان دارید که می‌خواهید تمام رکوردهای آزمایشی شامل بیماران، نوبت‌ها، ویزیت‌ها و فاکتورها را حذف کنید؟ این عمل غیرقابل بازگشت است، هرچند می‌توانید در هر زمان از دکمه «بارگذاری ۷ نمونه آزمایشی» مجدداً دیتابیس را پر نمایید.
+              آیا اطمینان دارید که می‌خواهید تمام رکوردهای ذخیره شده شامل بیماران، نوبت‌ها، ویزیت‌ها و فاکتورها را حذف کنید؟ پس از تایید، تنها حساب‌های پرسنلی و پیکربندی کلینیک حفظ می‌شوند.
             </p>
 
             <div className="pt-3 border-t border-[#E6E9DF] flex items-center justify-end gap-2">

@@ -170,7 +170,7 @@ export const SurgerySuiteTab: React.FC<SurgerySuiteTabProps> = ({
             <div className="flex items-center gap-2">
               <h1 className="text-xl font-bold">سوئیت جراحی و اتاق عمل تخصصی مهرگان (OR Suite)</h1>
               <span className="bg-teal-500/20 text-teal-300 text-xs px-2.5 py-0.5 rounded-full font-bold border border-teal-500/30">
-                بیهوشی استنشاقی ایزوفلوران & مانیتورینگ
+                جراحی تخصصی و پایش علائم حیاتی (مانیتورینگ)
               </span>
             </div>
             <p className="text-xs text-slate-300 mt-1">
@@ -301,7 +301,7 @@ export const SurgerySuiteTab: React.FC<SurgerySuiteTabProps> = ({
                   <span className="font-bold text-[#2D3A27]">{activeSession.surgeonName}</span>
                 </div>
                 <div>
-                  <span className="text-[11px] text-[#738A6E] block">متخصص بیهوشی:</span>
+                  <span className="text-[11px] text-[#738A6E] block">پایشگر اتاق عمل:</span>
                   <span className="font-bold text-[#2D3A27]">{activeSession.anesthetistName}</span>
                 </div>
                 <div>
@@ -379,7 +379,7 @@ export const SurgerySuiteTab: React.FC<SurgerySuiteTabProps> = ({
                     className="bg-[#F7F8F3] border border-[#D5DDD0] rounded-lg px-2 py-1 text-xs font-bold text-[#2D3A27]"
                   >
                     <option value="surgeon">دکتر امین بیاتی (جراح)</option>
-                    <option value="anesthetist">دکتر فرزاد نوری (بیهوشی)</option>
+                    <option value="anesthetist">دکتر فرزاد نوری (پایش علائم)</option>
                     <option value="scrub_nurse">احسان موسوی (اسکراب)</option>
                   </select>
                 </div>
@@ -419,11 +419,11 @@ export const SurgerySuiteTab: React.FC<SurgerySuiteTabProps> = ({
                   </button>
                   <button
                     onClick={() =>
-                      handleSimulateVoiceCommand('گوش_کن علائم حیاتی نرمال و غلظت گاز بیهوشی روی ۱.۵ درصد تمام')
+                      handleSimulateVoiceCommand('گوش_کن علائم حیاتی، ضربان قلب و اکسیژن‌رسانی در محدوده نرمال است تمام')
                     }
                     className="bg-white hover:bg-indigo-50 border border-[#D5DDD0] text-[11px] text-[#2D3A27] px-2.5 py-1 rounded-lg transition-colors"
                   >
-                    «گوش_کن علائم نرمال و گاز ۱.۵ درصد تمام»
+                    «گوش_کن علائم حیاتی و اکسیژن‌رسانی نرمال تمام»
                   </button>
                   <button
                     onClick={() =>
@@ -454,7 +454,7 @@ export const SurgerySuiteTab: React.FC<SurgerySuiteTabProps> = ({
                             {log.speakerRole === 'surgeon'
                               ? 'جراح'
                               : log.speakerRole === 'anesthetist'
-                              ? 'بیهوشی'
+                              ? 'پایش اتاق عمل'
                               : 'اسکراب'}
                             :
                           </span>{' '}
@@ -534,7 +534,7 @@ export const SurgerySuiteTab: React.FC<SurgerySuiteTabProps> = ({
             <div className="bg-white p-5 rounded-2xl border border-[#E6E9DF] shadow-xs space-y-3">
               <h3 className="text-xs font-bold text-[#2D3A27] flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                چک‌لیست ایمنی و بیهوشی قبل از عمل
+                چک‌لیست ایمنی و آماده‌سازی قبل از عمل
               </h3>
               <div className="space-y-2 text-xs">
                 <div className="flex items-center gap-2 text-emerald-800">
@@ -555,7 +555,7 @@ export const SurgerySuiteTab: React.FC<SurgerySuiteTabProps> = ({
                 </div>
               </div>
               <div className="bg-[#F7F8F3] p-2.5 rounded-xl border border-[#D5DDD0] text-[11px] text-[#5C7457]">
-                <span className="font-bold text-[#2D3A27] block mb-1">پروتکل بیهوشی:</span>
+                <span className="font-bold text-[#2D3A27] block mb-1">پروتکل آماده‌سازی و پایش حیاتی:</span>
                 {activeSession.preOpChecklist.anesthesiaProtocol}
               </div>
             </div>
@@ -568,7 +568,7 @@ export const SurgerySuiteTab: React.FC<SurgerySuiteTabProps> = ({
               </h3>
               <textarea
                 rows={4}
-                value={activeSession.finalSurgeonReport}
+                value={activeSession.finalSurgeonReport ?? ''}
                 onChange={(e) => {
                   const updated = { ...activeSession, finalSurgeonReport: e.target.value };
                   handleUpdate(sessions.map((s) => (s.id === activeSession.id ? updated : s)));
@@ -611,7 +611,7 @@ export const SurgerySuiteTab: React.FC<SurgerySuiteTabProps> = ({
                   <p className="text-xs text-[#5C7457]">
                     بیمار: <span className="font-bold text-[#2D3A27]">{sess.petName}</span> ({sess.petSpecies} - {sess.petBreed}) | سرپرست پت: {sess.ownerName}
                   </p>
-                  <p className="text-[11px] text-[#738A6E]">جراح: {sess.surgeonName} | بیهوشی: {sess.anesthetistName}</p>
+                  <p className="text-[11px] text-[#738A6E]">جراح: {sess.surgeonName} | پایشگر عمل: {sess.anesthetistName}</p>
                 </div>
 
                 <div className="flex items-center gap-2">

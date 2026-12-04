@@ -26,6 +26,42 @@ import {
   PARSIAN1405_TABLES,
   LegacyTableMetadata,
 } from '../../services/legacyDatabaseService';
+import { clinicFetch } from '../../services/apiClient';
+
+type LegacyConnStatus = 'unverified' | 'connected' | 'bridge_required' | 'disconnected' | 'error';
+
+function renderDbStatusBadge(status: LegacyConnStatus) {
+  if (status === 'connected') {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+        متصل (OLE DB فعال)
+      </span>
+    );
+  }
+  if (status === 'bridge_required') {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+        <span className="w-2 h-2 rounded-full bg-amber-500" />
+        نیازمند پل ویندوز (SQLOLEDB)
+      </span>
+    );
+  }
+  if (status === 'disconnected' || status === 'error') {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-50 text-rose-800 border border-rose-200">
+        <span className="w-2 h-2 rounded-full bg-rose-500" />
+        قطع / آفلاین
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+      <span className="w-2 h-2 rounded-full bg-slate-400" />
+      تست‌نشده (آفلاین)
+    </span>
+  );
+}
 
 interface LegacyDatabasesConnectorPanelProps {
   onSyncComplete?: (message: string) => void;
@@ -42,6 +78,11 @@ export const LegacyDatabasesConnectorPanel: React.FC<LegacyDatabasesConnectorPan
   const [isSyncingDam, setIsSyncingDam] = useState(false);
   const [isSyncingParsian, setIsSyncingParsian] = useState(false);
   const [testResult, setTestResult] = useState<any>(null);
+  const [damStatus, setDamStatus] = useState<LegacyConnStatus>('unverified');
+  const [parsianStatus, setParsianStatus] = useState<LegacyConnStatus>('unverified');
+  const [lastSyncDam, setLastSyncDam] = useState<string>('هنوز انجام نشده');
+  const [lastSyncParsian, setLastSyncParsian] = useState<string>('هنوز انجام نشده');
+  const [actionError, setActionError] = useState<{ title: string; detail?: string; diagnostics?: any } | null>(null);
   const [statusNotification, setStatusNotification] = useState<string | null>(null);
 
   // Selected database for inspection and querying
@@ -60,14 +101,29 @@ export const LegacyDatabasesConnectorPanel: React.FC<LegacyDatabasesConnectorPan
   const [psScriptContent, setPsScriptContent] = useState<string>('');
   const [copiedCode, setCopiedCode] = useState(false);
 
+  const mapServerStatus = (raw?: string): LegacyConnStatus => {
+    if (raw === 'connected') return 'connected';
+    if (raw === 'bridge_required' || raw === 'tcp_only_no_oledb') return 'bridge_required';
+    if (raw === 'disconnected' || raw === 'error') return 'disconnected';
+    return 'unverified';
+  };
+
   // Fetch current config on mount
   useEffect(() => {
-    fetch('/api/legacy-db/config')
+    clinicFetch('/api/legacy-db/config')
       .then((r) => r.json())
       .then((data) => {
         if (data.success && data.config) {
           setConnectionString(data.config.connectionString || DEFAULT_LEGACY_CONNECTION_STRINGS);
           if (data.config.host) setHost(data.config.host);
+          if (data.config.dam2000) {
+            setDamStatus(mapServerStatus(data.config.dam2000.status));
+            if (data.config.dam2000.lastSync) setLastSyncDam(data.config.dam2000.lastSync);
+          }
+          if (data.config.parsian1405) {
+            setParsianStatus(mapServerStatus(data.config.parsian1405.status));
+            if (data.config.parsian1405.lastSync) setLastSyncParsian(data.config.parsian1405.lastSync);
+          }
         }
       })
       .catch(() => {});
@@ -82,23 +138,32 @@ export const LegacyDatabasesConnectorPanel: React.FC<LegacyDatabasesConnectorPan
   const handleTestConnection = async () => {
     setIsTesting(true);
     setTestResult(null);
+    setActionError(null);
     try {
-      const res = await fetch('/api/legacy-db/test-connection', {
+      const res = await clinicFetch('/api/legacy-db/test-connection', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ connectionString, saPassword }),
       });
       const data = await res.json();
       setTestResult(data);
-      if (data.success) {
+      setDamStatus(mapServerStatus(data?.dam2000?.status || (res.ok && data.success ? 'connected' : 'disconnected')));
+      setParsianStatus(mapServerStatus(data?.parsian1405?.status || (res.ok && data.success ? 'connected' : 'disconnected')));
+      if (res.ok && data.success) {
         showNotification(
-          `ارتباط OLE DB به هر دو دیتابیس dam2000 و Parsian1405 روی سرور ${data.host || 'ncase3'} برقرار شد.`
+          `ارتباط OLE DB به هر دو دیتابیس dam2000 و Parsian1405 روی سرور ${data.host || host} برقرار شد.`
         );
       } else {
-        showNotification('خطا در برقراری ارتباط با دیتابیس‌های قدیمی.');
+        setActionError({
+          title: data.error || 'خطا در برقراری ارتباط با دیتابیس‌های قدیمی.',
+          detail: data.diagnostics ? JSON.stringify(data.diagnostics, null, 2) : undefined,
+          diagnostics: data.diagnostics,
+        });
       }
-    } catch {
-      showNotification('خطای شبکه در تست ارتباط.');
+    } catch (err: any) {
+      setDamStatus('disconnected');
+      setParsianStatus('disconnected');
+      setActionError({ title: 'خطای شبکه در تست ارتباط با سرور', detail: String(err?.message || err) });
     } finally {
       setIsTesting(false);
     }
@@ -106,18 +171,21 @@ export const LegacyDatabasesConnectorPanel: React.FC<LegacyDatabasesConnectorPan
 
   const handleSaveConfig = async () => {
     setIsSaving(true);
+    setActionError(null);
     try {
-      const res = await fetch('/api/legacy-db/config', {
+      const res = await clinicFetch('/api/legacy-db/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ connectionString, saPassword, host }),
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         showNotification('رشته اتصال دیتابیس‌های قدیمی با موفقیت ذخیره شد.');
+      } else {
+        setActionError({ title: data.error || 'خطا در ذخیره تنظیمات' });
       }
     } catch {
-      showNotification('خطا در ذخیره تنظیمات');
+      setActionError({ title: 'خطا در برقراری ارتباط هنگام ذخیره تنظیمات' });
     } finally {
       setIsSaving(false);
     }
@@ -125,18 +193,24 @@ export const LegacyDatabasesConnectorPanel: React.FC<LegacyDatabasesConnectorPan
 
   const handleSyncDam2000 = async () => {
     setIsSyncingDam(true);
+    setActionError(null);
     try {
-      const res = await fetch('/api/legacy-db/sync/dam2000', { method: 'POST' });
+      const res = await clinicFetch('/api/legacy-db/sync/dam2000', { method: 'POST' });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
+        setLastSyncDam('هم‌اکنون');
         showNotification(
           `سوابق واکسیناسیون و پرونده‌ها از dam2000 با موفقیت منتقل شدند. (${data.imported?.vaccinationsCount || 0} واکسن، ${data.imported?.patientsCount || 0} پرونده)`
         );
       } else {
-        showNotification(data.error || 'خطا در همگام‌سازی dam2000');
+        setActionError({
+          title: data.error || 'همگام‌سازی dam2000 انجام نشد.',
+          detail: data.diagnostics ? JSON.stringify(data.diagnostics, null, 2) : undefined,
+          diagnostics: data.diagnostics,
+        });
       }
     } catch {
-      showNotification('ارتباط با سرور برقرار نشد.');
+      setActionError({ title: 'ارتباط با سرور هنگام همگام‌سازی dam2000 برقرار نشد.' });
     } finally {
       setIsSyncingDam(false);
     }
@@ -144,18 +218,24 @@ export const LegacyDatabasesConnectorPanel: React.FC<LegacyDatabasesConnectorPan
 
   const handleSyncParsian = async () => {
     setIsSyncingParsian(true);
+    setActionError(null);
     try {
-      const res = await fetch('/api/legacy-db/sync/parsian', { method: 'POST' });
+      const res = await clinicFetch('/api/legacy-db/sync/parsian', { method: 'POST' });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
+        setLastSyncParsian('هم‌اکنون');
         showNotification(
           `فاکتورها و اسناد مالی از Parsian1405 با موفقیت همگام‌سازی شدند. (${data.imported?.invoicesCount || 0} فاکتور)`
         );
       } else {
-        showNotification(data.error || 'خطا در همگام‌سازی Parsian1405');
+        setActionError({
+          title: data.error || 'همگام‌سازی Parsian1405 انجام نشد.',
+          detail: data.diagnostics ? JSON.stringify(data.diagnostics, null, 2) : undefined,
+          diagnostics: data.diagnostics,
+        });
       }
     } catch {
-      showNotification('ارتباط با سرور برقرار نشد.');
+      setActionError({ title: 'ارتباط با سرور هنگام همگام‌سازی Parsian1405 برقرار نشد.' });
     } finally {
       setIsSyncingParsian(false);
     }
@@ -166,17 +246,18 @@ export const LegacyDatabasesConnectorPanel: React.FC<LegacyDatabasesConnectorPan
     setQueryError(null);
     setQueryResults(null);
     try {
-      const res = await fetch('/api/legacy-db/query', {
+      const res = await clinicFetch('/api/legacy-db/query', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ database: activeDb, sql: sqlQuery }),
       });
       const data = await res.json();
-      if (data.success && Array.isArray(data.rows)) {
+      if (res.ok && data.success && Array.isArray(data.rows)) {
         setQueryResults(data.rows);
-        setQueryExecutionTime(data.executionTimeMs || 12);
+        setQueryExecutionTime(data.executionTimeMs || null);
       } else {
-        setQueryError(data.error || 'خطا در اجرای کوئری');
+        const diag = data.diagnostics ? ` (${data.diagnostics.stage || ''} • ${data.diagnostics.host || ''})` : '';
+        setQueryError(`${data.error || 'خطا در اجرای کوئری'}${diag}`);
       }
     } catch {
       setQueryError('ارتباط با سرور برقرار نشد.');
@@ -188,10 +269,12 @@ export const LegacyDatabasesConnectorPanel: React.FC<LegacyDatabasesConnectorPan
   const handleOpenPsModal = async () => {
     setIsPsModalOpen(true);
     try {
-      const res = await fetch('/api/legacy-db/powershell-script');
+      const res = await clinicFetch('/api/legacy-db/powershell-script');
       const data = await res.json();
-      if (data.success && data.script) {
+      if (res.ok && data.success && data.script) {
         setPsScriptContent(data.script);
+      } else {
+        setPsScriptContent('# Error: ' + (data.error || 'Script not found'));
       }
     } catch {
       setPsScriptContent('# Error loading script');
@@ -302,6 +385,23 @@ export const LegacyDatabasesConnectorPanel: React.FC<LegacyDatabasesConnectorPan
             </div>
           </div>
         </div>
+
+        {actionError && (
+          <div className="mt-4 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs space-y-2">
+            <div className="flex items-start gap-2 font-black">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{actionError.title}</span>
+            </div>
+            {actionError.diagnostics && (
+              <pre
+                dir="ltr"
+                className="bg-white/80 border border-rose-200 rounded-xl p-2.5 text-[11px] font-mono text-rose-950 overflow-x-auto"
+              >
+                {actionError.detail}
+              </pre>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Two Target Databases Cards (Side by Side) */}
@@ -323,10 +423,7 @@ export const LegacyDatabasesConnectorPanel: React.FC<LegacyDatabasesConnectorPan
               </div>
             </div>
 
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-              متصل به OLE DB
-            </span>
+            {renderDbStatusBadge(damStatus)}
           </div>
 
           <div className="space-y-2 text-xs">
@@ -375,7 +472,7 @@ export const LegacyDatabasesConnectorPanel: React.FC<LegacyDatabasesConnectorPan
 
           <div className="pt-2 border-t border-[#EEF1E9] flex items-center justify-between">
             <span className="text-[11px] text-[#6B7F67]">
-              آخرین انتقال: <span className="font-bold text-[#2D3A27]">آماده دریافت</span>
+              آخرین انتقال: <span className="font-bold text-[#2D3A27]">{lastSyncDam}</span>
             </span>
 
             <button
@@ -406,10 +503,7 @@ export const LegacyDatabasesConnectorPanel: React.FC<LegacyDatabasesConnectorPan
               </div>
             </div>
 
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-              متصل به OLE DB
-            </span>
+            {renderDbStatusBadge(parsianStatus)}
           </div>
 
           <div className="space-y-2 text-xs">
@@ -458,7 +552,7 @@ export const LegacyDatabasesConnectorPanel: React.FC<LegacyDatabasesConnectorPan
 
           <div className="pt-2 border-t border-[#EEF1E9] flex items-center justify-between">
             <span className="text-[11px] text-[#6B7F67]">
-              آخرین انتقال: <span className="font-bold text-[#2D3A27]">آماده دریافت</span>
+              آخرین انتقال: <span className="font-bold text-[#2D3A27]">{lastSyncParsian}</span>
             </span>
 
             <button

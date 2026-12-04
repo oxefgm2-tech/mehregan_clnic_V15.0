@@ -333,7 +333,7 @@ export const AccessMatrixManagementModal: React.FC<AccessMatrixManagementModalPr
                       <td className="p-3 text-center">
                         <input
                           type="checkbox"
-                          checked={r.canAccessCashier}
+                          checked={Boolean(r.canAccessCashier)}
                           onChange={() => handleTogglePermission(r.role, 'canAccessCashier')}
                           className="rounded-sm text-[#4A6741] focus:ring-[#4A6741] w-4 h-4 cursor-pointer"
                         />
@@ -342,7 +342,7 @@ export const AccessMatrixManagementModal: React.FC<AccessMatrixManagementModalPr
                       <td className="p-3 text-center">
                         <input
                           type="checkbox"
-                          checked={r.canAccessPetShop}
+                          checked={Boolean(r.canAccessPetShop)}
                           onChange={() => handleTogglePermission(r.role, 'canAccessPetShop')}
                           className="rounded-sm text-[#4A6741] focus:ring-[#4A6741] w-4 h-4 cursor-pointer"
                         />
@@ -351,7 +351,7 @@ export const AccessMatrixManagementModal: React.FC<AccessMatrixManagementModalPr
                       <td className="p-3 text-center">
                         <input
                           type="checkbox"
-                          checked={r.canAccessMedicalRecords}
+                          checked={Boolean(r.canAccessMedicalRecords)}
                           onChange={() => handleTogglePermission(r.role, 'canAccessMedicalRecords')}
                           className="rounded-sm text-[#4A6741] focus:ring-[#4A6741] w-4 h-4 cursor-pointer"
                         />
@@ -360,7 +360,7 @@ export const AccessMatrixManagementModal: React.FC<AccessMatrixManagementModalPr
                       <td className="p-3 text-center">
                         <input
                           type="checkbox"
-                          checked={r.canAccessSurgerySuite}
+                          checked={Boolean(r.canAccessSurgerySuite)}
                           onChange={() => handleTogglePermission(r.role, 'canAccessSurgerySuite')}
                           className="rounded-sm text-[#4A6741] focus:ring-[#4A6741] w-4 h-4 cursor-pointer"
                         />
@@ -369,7 +369,7 @@ export const AccessMatrixManagementModal: React.FC<AccessMatrixManagementModalPr
                       <td className="p-3 text-center">
                         <input
                           type="checkbox"
-                          checked={r.canAccessGroomingSuite}
+                          checked={Boolean(r.canAccessGroomingSuite)}
                           onChange={() => handleTogglePermission(r.role, 'canAccessGroomingSuite')}
                           className="rounded-sm text-[#4A6741] focus:ring-[#4A6741] w-4 h-4 cursor-pointer"
                         />
@@ -378,7 +378,7 @@ export const AccessMatrixManagementModal: React.FC<AccessMatrixManagementModalPr
                       <td className="p-3 text-center">
                         <input
                           type="checkbox"
-                          checked={r.canAccessReports}
+                          checked={Boolean(r.canAccessReports)}
                           onChange={() => handleTogglePermission(r.role, 'canAccessReports')}
                           className="rounded-sm text-[#4A6741] focus:ring-[#4A6741] w-4 h-4 cursor-pointer"
                         />
@@ -387,7 +387,7 @@ export const AccessMatrixManagementModal: React.FC<AccessMatrixManagementModalPr
                       <td className="p-3 text-center">
                         <input
                           type="checkbox"
-                          checked={r.canAccessItDevSuite}
+                          checked={Boolean(r.canAccessItDevSuite)}
                           onChange={() => handleTogglePermission(r.role, 'canAccessItDevSuite')}
                           className="rounded-sm text-[#4A6741] focus:ring-[#4A6741] w-4 h-4 cursor-pointer"
                         />

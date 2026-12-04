@@ -1,0 +1,700 @@
+# Pet Care Guides — Implementation Specification (Platform-Agnostic)
+
+> **Purpose of this document**
+> This is a complete, self-contained specification of the "Pet Care Guides" feature as it exists in this app.
+> Give this file to any developer or AI agent working on **any** stack (Base44, plain React + Express,
+> Supabase, Firebase, Laravel, Django, Next.js, mobile, etc.) and they can reproduce the **same
+> screens, the same behavior, the same data model, and the same visual design**.
+>
+> Read sections 1–13 in order. Section 11 tells you exactly how to map the Base44-specific parts
+> onto another platform. Section 13 is the acceptance checklist: the feature is only "done" when
+> every item passes.
+
+---
+
+## 1. Feature summary
+
+A public knowledge base of pet-care articles ("guides").
+
+Two screens:
+
+| Screen | Route (this app) | Component | Purpose |
+|---|---|---|---|
+| Guide library | `/petcareguides` | `PetCareGuides.jsx` | Browse, search, filter, and save articles |
+| Guide reader | `/guidedetails?id=<guideId>` | `GuideDetails.jsx` | Read a full article, save it, take personal notes, share |
+
+Core user flows:
+
+1. Visitor browses all published guides, filters by species / category / difficulty, searches free text.
+2. Visitor opens a guide and reads markdown-formatted content.
+3. Logged-in user saves/unsaves a guide (heart on the card, "Save Guide" button on the detail page).
+4. Saving increments the guide's `save_count`; unsaving decrements it.
+5. Opening a guide increments `view_count`.
+6. A saved guide can carry private per-user notes.
+7. "Saved" tab shows only the current user's saved guides.
+
+**Non-goals (do NOT build unless separately requested):** no admin CRUD UI for guides, no comments,
+no ratings/reviews, no pagination or infinite scroll, no server-side search, no scheduled publishing,
+no email notifications. Guide records are seeded/managed directly in the database.
+
+---
+
+## 2. Data model
+
+Two collections/tables. `PetGuide` holds content; `SavedGuide` is the user↔guide join with notes.
+
+### 2.1 `PetGuide`
+
+```json
+{
+  "name": "PetGuide",
+  "type": "object",
+  "properties": {
+    "title":                { "type": "string",  "description": "Title of the guide" },
+    "slug":                 { "type": "string",  "description": "URL-friendly version of title" },
+    "species":              { "type": "string",  "enum": ["Dog", "Cat", "Bird", "Fish", "Other", "All"],
+                              "description": "Pet species this guide applies to" },
+    "category":             { "type": "string",  "enum": ["care", "training", "health", "nutrition", "behavior", "grooming"],
+                              "description": "Guide category" },
+    "excerpt":              { "type": "string",  "description": "Short description / preview" },
+    "content":              { "type": "string",  "description": "Full guide content (markdown)" },
+    "featured_image":       { "type": "string",  "description": "URL to featured image" },
+    "author_name":          { "type": "string",  "description": "Author name" },
+    "author_email":         { "type": "string",  "description": "Author email" },
+    "reading_time_minutes": { "type": "number",  "description": "Estimated reading time in minutes" },
+    "tags":                 { "type": "array", "items": { "type": "string" },
+                              "description": "Tags for search and categorization" },
+    "difficulty_level":     { "type": "string", "enum": ["beginner", "intermediate", "advanced"],
+                              "description": "Difficulty level" },
+    "is_published":         { "type": "boolean", "default": true,  "description": "Whether guide is published" },
+    "view_count":           { "type": "number",  "default": 0, "description": "Number of views" },
+    "save_count":           { "type": "number",  "default": 0, "description": "Number of times saved" }
+  },
+  "required": ["title", "species", "category", "content"]
+}
+```
+
+SQL equivalent (PostgreSQL):
+
+```sql
+CREATE TABLE pet_guides (
+  id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  title                 TEXT NOT NULL,
+  slug                  TEXT,
+  species               TEXT NOT NULL CHECK (species IN ('Dog','Cat','Bird','Fish','Other','All')),
+  category              TEXT NOT NULL CHECK (category IN ('care','training','health','nutrition','behavior','grooming')),
+  excerpt               TEXT,
+  content               TEXT NOT NULL,
+  featured_image        TEXT,
+  author_name           TEXT,
+  author_email          TEXT,
+  reading_time_minutes  INTEGER,
+  tags                  TEXT[] DEFAULT '{}',
+  difficulty_level      TEXT CHECK (difficulty_level IN ('beginner','intermediate','advanced')),
+  is_published          BOOLEAN NOT NULL DEFAULT TRUE,
+  view_count            INTEGER NOT NULL DEFAULT 0,
+  save_count            INTEGER NOT NULL DEFAULT 0,
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at            TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX pet_guides_published_idx ON pet_guides (is_published, created_at DESC);
+```
+
+### 2.2 `SavedGuide`
+
+```json
+{
+  "name": "SavedGuide",
+  "type": "object",
+  "properties": {
+    "user_email": { "type": "string", "description": "Email of user who saved the guide" },
+    "guide_id":   { "type": "string", "description": "Reference to PetGuide entity" },
+    "notes":      { "type": "string", "description": "Personal notes about the guide" }
+  },
+  "required": ["user_email", "guide_id"]
+}
+```
+
+```sql
+CREATE TABLE saved_guides (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_email  TEXT NOT NULL,
+  guide_id    UUID NOT NULL REFERENCES pet_guides(id) ON DELETE CASCADE,
+  notes       TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (user_email, guide_id)
+);
+```
+
+> The unique constraint is **required** in any new implementation: the UI assumes at most one save
+> row per user per guide, and unsaving looks up "the" row. (The original Base44 app relies on the
+> UI preventing duplicates rather than a constraint — add the constraint on other platforms.)
+
+### 2.3 Field usage map
+
+| Field | List page | Detail page |
+|---|---|---|
+| `title` | card heading (2-line clamp), search | `<h1>` |
+| `excerpt` | card body (3-line clamp), search | italic intro card |
+| `species` | species badge + species filter | badge, filter-agnostic |
+| `category` | category badge (label) | badge with icon + label text (raw value) |
+| `difficulty_level` | badge + filter | badge |
+| `featured_image` | 48-height card image, fallback icon | 96-height hero image with black→transparent gradient |
+| `reading_time_minutes` | "N min" (fallback 5) | "N min read" (fallback 5) |
+| `view_count` | eye + number | eye + "N views" |
+| `save_count` | bookmark + number | bookmark + "N saves" |
+| `tags` | first 3 as outline badges; searched | all tags in a "Tags" card |
+| `content` | search only | rendered as markdown |
+| `author_name` | — | avatar initials, name, created date |
+| `is_published` | filter: only `true` are listed | — |
+| `slug` / `author_email` | unused in UI | unused in UI |
+
+**Ordering:** newest first (`created_date` / `created_at` descending).
+
+---
+
+## 3. Routing & navigation
+
+| Path | Query params | Notes |
+|---|---|---|
+| `/petcareguides` | none | library page |
+| `/guidedetails` | `id` = PetGuide id | reader page; missing/invalid id → "Guide Not Found" state |
+
+Add a sidebar/nav entry:
+
+- Label: **"Pet Care Guides"**
+- Icon: an open-book glyph (`BookOpen` in lucide-react)
+- Group: alongside Marketplace items (Buy Pets, Pet Shop, Services, Pet Care Guides)
+- Active state: highlighted when the current path equals the library route.
+
+Link from list → detail: `"/guidedetails?id=" + guide.id`.
+
+> Navigation labels in this app are translated through i18n (`nav.pet_care_guides` → "Pet Care Guides"
+> / "راهنمای نگهداری حیوانات"). The **pages themselves are hardcoded English** — do not localize
+> the page copy unless asked; reproduce it in English exactly as written in sections 4–6.
+
+---
+
+## 4. Screen A — Guide Library (`/petcareguides`)
+
+### 4.1 Page chrome
+
+- Full-height page, padding `24px` mobile → `40px` desktop (`p-6 md:p-10`).
+- Background: diagonal gradient **blue-50 → indigo-50 → purple-50**
+  (`linear-gradient(135deg, #EFF6FF 0%, #EEF2FF 50%, #FAF5FF 100%)`).
+- Content max width `1280px`, centered.
+
+### 4.2 Header block (centered)
+
+- 80×80 rounded square (radius 24px) with gradient **blue-500 → indigo-500** (`#3B82F6 → #6366F1`),
+  large shadow, containing a white open-book icon 40×40.
+- `<h1>` **"Pet Care Guides"** — 48px bold, near-black `#111827`.
+- Subtitle, max-width 672px, centered, 20px, gray-600 `#4B5563`:
+  > "Expert articles and resources to help you care for your beloved pets"
+- Entrance animation: fade + 20px rise, once.
+
+### 4.3 Species cards (5, in a row)
+
+Grid: 2 columns on mobile, 5 from `md` up; gap 16px; margin-bottom 32px.
+Each card: white surface, 2px border, radius 12px, padding 16px, centered content, cursor pointer.
+Cards stagger-animate in (100 ms apart).
+
+| Order | Label | Icon | Icon tile gradient |
+|---|---|---|---|
+| 1 | Dogs | dog | `#F59E0B → #F97316` (amber→orange) |
+| 2 | Cats | cat | `#A855F7 → #EC4899` (purple→pink) |
+| 3 | Birds | bird | `#3B82F6 → #06B6D4` (blue→cyan) |
+| 4 | Fish | fish | `#14B8A6 → #10B981` (teal→emerald) |
+| 5 | Other Pets | paw print | `#6B7280 → #64748B` (gray→slate) |
+
+Icon tile: 64×64, radius 16px, white icon 32×32, medium shadow, centered above the label.
+
+**Interaction (important):**
+- Clicking a card selects that species: border becomes blue-500, shadow grows, card scales to 1.05.
+- Clicking the **already-selected** card deselects (back to `all`).
+- Only one species can be active at a time.
+- Filtering rule: a guide matches when `guide.species === selected` **or** `guide.species === "All"`.
+
+### 4.4 Search & filter card
+
+White card, no border, large shadow, padding 24px, margin-bottom 32px.
+4-column grid on desktop (`md:grid-cols-4`), stacked on mobile; gap 16px.
+
+1. **Search input** — spans 2 columns. Height 48px. Left padding 40px with a magnifier icon
+   (20×20, gray-400) absolutely positioned inside at left 12px, vertically centered.
+   Placeholder: **"Search guides, topics, or tags..."**
+2. **Category select** — height 48px. Default `"all"`.
+   Options: `All Categories`, `Pet Care`, `Training`, `Health`, `Nutrition`, `Behavior`, `Grooming`
+   (values: `all`, `care`, `training`, `health`, `nutrition`, `behavior`, `grooming`).
+3. **Difficulty select** — height 48px. Default `"all"`.
+   Options: `All Levels`, `Beginner`, `Intermediate`, `Advanced` (values: `all`, `beginner`, `intermediate`, `advanced`).
+
+Search matching (case-insensitive substring) across: `title`, `excerpt`, and any item of `tags`.
+
+### 4.5 Tabs
+
+Two tabs above the results, margin-bottom 32px:
+
+- **`All Guides (N)`** — N = total published guides (unfiltered count).
+- **Saved icon + `Saved (M)`** — M = number of guides this user saved.
+
+Tab state is independent from the filters (filters apply on top of the selected tab).
+
+### 4.6 Results grid
+
+- 1 column mobile, 2 from `md`, 3 from `lg`; gap 24px.
+- Each card: white, 2px border (gray-200), radius 12px, full height, overflow hidden, hover →
+  bigger shadow + blue-300 border; content image zooms 1.10 over 500 ms on hover.
+
+**Card anatomy**
+
+1. **Image area** — height 192px, gradient fallback background `#DBEAFE → #E0E7FF`
+   (blue-100→indigo-100) with a 64×64 book icon in blue-300 if `featured_image` is empty.
+   - **Save (heart) button**, top-right, 36–40px circular:
+     - unsaved: white 90% background, gray-600 heart;
+     - saved: red-500 background, white filled heart;
+     - disabled while a save/unsave request is in flight.
+     - `preventDefault()` + `stopPropagation()` so it does not navigate via the wrapping link.
+   - **Badges**, top-left, stacked horizontally with 8px gap:
+     - species badge (`Dog`, `Cat`, `Bird`, `Fish`, `Other`, `All`),
+     - difficulty badge (raw lowercase value with a border).
+2. **Body** (padding 24px), wrapped in a link to the detail page:
+   - Category badge (capitalized label, per-category tint).
+   - Title — 20px bold, 2-line clamp, turns blue-600 on hover.
+   - Excerpt — 14px gray-600, 3-line clamp.
+   - Stats row (14px gray-500): clock + `{reading_time_minutes || 5} min`, eye + `view_count || 0`,
+     bookmark + `save_count || 0`.
+   - Tags — first **3** only, small outline badges; hidden when no tags.
+
+**Saving behavior**
+
+- Not logged in → `alert("Please login to save guides")` and abort.
+- Save → create `SavedGuide {user_email, guide_id}` **and** increment `PetGuide.save_count` by 1.
+- Unsave → delete the `SavedGuide` row **and** decrement `save_count` (never below 0).
+- After either action, refresh the saved list and the guides list so both the heart and the counters update.
+- The Saved tab count and content update immediately.
+
+**States**
+
+| State | Rendering |
+|---|---|
+| Loading | 6 skeleton cards in the same grid: 192px image block + 3 text bars |
+| Empty (all guides, filters yield nothing) | dashed 2px border card, 64px book icon gray-300, h3 **"No Guides Found"**, text **"Try adjusting your filters or search criteria"** |
+| Empty (Saved tab) | same card, message **"You haven't saved any guides yet. Start exploring and save your favorites!"** |
+
+Card list animations: layout transitions, fade/scale in with 50 ms stagger, exit fade/scale.
+
+---
+
+## 5. Screen B — Guide Reader (`/guidedetails?id=<id>`)
+
+### 5.1 Chrome
+
+- Same page padding and same blue→indigo→purple gradient background.
+- Content max width **896px**, centered.
+- Back button top-left: outline, "Back to Guides", left arrow, radius 12px → navigates to the library.
+
+### 5.2 Loading state
+
+Skeletons inside the 896px column: `48×192` bar, then a 384px-tall block, then a 256px-tall block.
+
+### 5.3 Not-found state
+
+Centered card, max width 448px, padding 32px, centered text:
+- 64px alert-circle icon, gray-400
+- h2 **"Guide Not Found"**
+- **"The guide you're looking for doesn't exist."**
+- Button **"Back to Guides"** → library page.
+
+### 5.4 Header
+
+**With `featured_image`:**
+- 384px-tall rounded (16px) hero, big shadow, 32px bottom margin.
+- Bottom-to-top dark overlay: `linear-gradient(to top, rgba(0,0,0,0.60), transparent)`.
+- Bottom-left, 24px inset: badges row (species, category **with its icon**, difficulty) + white
+  36px bold title.
+
+**Without image:**
+- Badges row, then 36–48px bold near-black title with 16px bottom margin.
+
+### 5.5 Meta card
+
+White card, no border, big shadow, padding 24px.
+
+Left group (wrap, 24px gaps), each item = icon (20px gray-500) + gray-700 text:
+- clock → `{reading_time_minutes || 5} min read`
+- eye → `{view_count || 0} views`
+- bookmark → `{save_count || 0} saves`
+
+Right group:
+- **Share** — outline, small, radius 12px, share icon + "Share".
+  Uses `navigator.share({title, text: excerpt, url: location.href})`; if unavailable,
+  copies the URL to the clipboard and alerts **"Link copied to clipboard!"**.
+- **Save Guide / Saved** — small, radius 12px.
+  - unsaved: gradient blue-500→indigo-500, heart outline, label "Save Guide";
+  - saved: red-500 background, white **filled** heart, label "Saved";
+  - disabled while request pending.
+
+If `author_name` exists, a separator then an author row:
+- circular avatar, 40px, gradient blue-400→indigo-400, white initials = first two characters uppercased;
+- author name (semibold, gray-900);
+- calendar icon + created date formatted **"MMMM d, yyyy"** (e.g. "November 26, 2026").
+
+### 5.6 Excerpt card
+
+Only when `excerpt` exists: soft gradient card (blue-50→indigo-50), padding 24px,
+18px italic gray-700 text.
+
+### 5.7 Content card
+
+White, no border, big shadow, padding 32px. Renders `content` as **markdown**.
+
+Required markdown styles (Tailwind Typography "prose" equivalents):
+- Headings: gray-900, bold, standard scale.
+- Paragraphs: gray-700, relaxed line height (1.75).
+- Links: blue-600, no underline, underline on hover.
+- Strong: gray-900 bold.
+- Lists: gray-700.
+- Blockquotes: 4px left border blue-500, blue-50 background, 8px vertical / 16px horizontal padding.
+- Inline code: blue-600 text on blue-50 with padding and rounded corners.
+- Images: rounded 12px, large shadow.
+
+> **Dependency note:** the original page uses `prose prose-lg` classes. Those only work when the
+> `@tailwindcss/typography` plugin is installed — it is **not** installed in this project, so the
+> classes currently have no effect and content renders with base styles. In the target project,
+> either add `@tailwindcss/typography` (`plugins: [require('@tailwindcss/typography')]`) and keep
+> the classes above, or write equivalent CSS explicitly. Prefer adding the plugin so the result
+> matches the intended design.
+
+Allowed markdown subset (content authored accordingly): h1–h3, bold, italic, unordered/ordered
+lists, blockquotes, inline code, images, links, horizontal rules. No raw HTML, no tables.
+
+### 5.8 Tags card
+
+If `tags` is non-empty: white card, heading **"Tags"**, all tags as outline badges (14px).
+
+### 5.9 Personal notes card
+
+Visible **only when a user is logged in AND this guide is saved by them**.
+
+- Soft gradient card yellow-50→amber-50, padding 24px.
+- Label: **"Your Personal Notes"** (18px semibold).
+- Textarea, 4 rows, prefilled with the saved row's `notes`, placeholder
+  **"Add your personal notes about this guide..."**.
+- Button **"Save Notes"** (gradient amber-500→orange-500). While saving: **"Saving..."**, disabled.
+- Save updates `SavedGuide.notes`, then refreshes the saved list.
+
+### 5.10 Lifecycle rules
+
+1. Load the guide by `id` from the query string.
+2. On load (once per guide), increment `view_count` by 1, then refresh the guide and the library
+   list. Guard against re-running on every refetch (depend on `guide.id`, not the whole object).
+3. Load this user's `SavedGuide` rows; `isSaved` = a row exists for this guide.
+4. Unsaving from this page deletes the row and decrements `save_count` (never below 0).
+5. Not logged in + save click → `alert("Please login to save guides")`.
+6. After save/unsave, the meta card counters and button label must reflect the new state.
+
+---
+
+## 6. Design tokens
+
+### 6.1 Page background
+
+```css
+background: linear-gradient(135deg, #EFF6FF 0%, #EEF2FF 50%, #FAF5FF 100%);
+```
+
+### 6.2 Species badge colors (100 background / 800 text)
+
+| Species | bg | text |
+|---|---|---|
+| Dog | `#FEF3C7` | `#92400E` |
+| Cat | `#F3E8FF` | `#6B21A8` |
+| Bird | `#DBEAFE` | `#1E40AF` |
+| Fish | `#CFFAFE` | `#155E75` |
+| Other | `#F3F4F6` | `#1F2937` |
+| All | `#DCFCE7` | `#166534` |
+
+### 6.3 Category colors
+
+List page (badge, 100 / 800):
+
+| Category | Label | bg | text |
+|---|---|---|---|
+| care | Pet Care | `#FCE7F3` | `#9D174D` |
+| training | Training | `#F3E8FF` | `#6B21A8` |
+| health | Health | `#DCFCE7` | `#166534` |
+| nutrition | Nutrition | `#FFEDD5` | `#9A3412` |
+| behavior | Behavior | `#DBEAFE` | `#1E40AF` |
+| grooming | Grooming | `#E0E7FF` | `#3730A3` |
+
+Category icons: care → heart, training → award, health → sparkles, nutrition → trending-up,
+behavior → book-open, grooming → sparkles (fallback: book-open).
+
+### 6.4 Difficulty colors
+
+| Level | bg | text | border |
+|---|---|---|---|
+| beginner | `#DCFCE7` | `#166534` | `#86EFAC` |
+| intermediate | `#FEF9C3` | `#854D0E` | `#FDE047` |
+| advanced | `#FEE2E2` | `#991B1B` | `#FCA5A5` |
+
+### 6.5 Neutrals & accents
+
+| Token | Hex |
+|---|---|
+| Heading text | `#111827` |
+| Body text | `#374151` |
+| Secondary text | `#4B5563` |
+| Muted text | `#6B7280` |
+| Icon muted | `#9CA3AF` |
+| Card border | `#E5E7EB` |
+| Primary blue | `#3B82F6` |
+| Primary indigo | `#6366F1` |
+| Saved / heart active | `#EF4444` |
+| Success accents (green) | `#10B981` |
+
+### 6.6 Shape & elevation
+
+- Card radius: 12px; hero radius: 16px; icon tile radius: 16–24px; avatar radius: full.
+- Card shadow: subtle at rest; hover: large (`0 20px 40px rgba(2,6,23,0.12)` approx).
+- Section gradient accent card (excerpt): `linear-gradient(90deg,#EFF6FF,#EEF2FF)`.
+- Notes card gradient: `linear-gradient(90deg,#FEFCE8,#FFFBEB)`.
+
+### 6.7 Motion
+
+- Page headers: fade in + 20px upward, 0.3–0.4s ease-out.
+- Library cards: fade/scale 0.9→1, 0.3s, 50 ms stagger; layout animation when filters change.
+- Image hover zoom: scale 1.10 over 500 ms.
+- Species card hover/active: scale 1.05, 300 ms.
+- All transitions must respect `prefers-reduced-motion` on platforms that support it.
+
+---
+
+## 7. Interaction rules (authoritative)
+
+1. **Published only.** The library never shows `is_published = false` guides. The reader may open
+   an unpublished guide by direct link (current behavior); optionally enforce published-only on
+   the detail fetch if the target project prefers strictness.
+2. **Filters combine with AND.** Tab → search → species → category → difficulty. Species filter
+   includes `species = 'All'` guides for every species.
+3. **Search is substring, case-insensitive**, over title + excerpt + tags.
+4. **Saved state is per logged-in user** (keyed by email in this app; use the platform's user id
+   in other implementations, but keep it a per-user key).
+5. **Counters are denormalized integers** on the guide. Increment/decrement them in the same
+   operation as the save/unsave; never let them go negative.
+6. **No optimistic UI.** Buttons disable during the request; lists refresh on success.
+7. **Anonymous users** can browse, search, open guides, and read. Save actions require login.
+8. **Notes are private** to the user who created the save row. Never expose other users' notes.
+9. **No pagination.** Load all published guides at once (the dataset is ~20 items). If a target
+   project will exceed a few hundred, add pagination without changing the UI contract.
+10. **Detail page 404** must show the "Guide Not Found" card, not a blank page, and this only
+    after loading has finished.
+
+---
+
+## 8. Responsive rules
+
+| Breakpoint | Library | Reader |
+|---|---|---|
+| < 768px | 1-column cards, species cards 2-up, search/filters stacked, page padding 24px | hero 384px tall, title 36px, meta wraps, padding 24px |
+| ≥ 768px | 2-column cards, species cards 5-up, search spans 2 of 4 filter columns | content 896px max, title up to 48px |
+| ≥ 1024px | 3-column cards | same |
+
+The sidebar exists on desktop; on mobile the app shows a top bar with a menu trigger. Keep the
+page content independent of that chrome.
+
+---
+
+## 9. Seed content (20 guides)
+
+Seed the target database with these 20 records (all `is_published: true`, `view_count` and
+`save_count` can start at 0). `featured_image` values are Unsplash URLs of the form
+`https://images.unsplash.com/photo-<id>?w=800`.
+
+| # | Species | Category | Difficulty | Reading (min) | Author | Title |
+|---|---|---|---|---|---|---|
+| 1 | Cat | behavior | beginner | 12 | Dr. Emily Watson | Cat Body Language: Reading Your Feline Friend |
+| 2 | Dog | training | advanced | 15 | Mark Thompson | Advanced Dog Training: Beyond Basic Commands |
+| 3 | Dog | health | beginner | 14 | Dr. Patricia Coleman | Dog Dental Care: Complete Guide to Healthy Teeth |
+| 4 | Dog | care | beginner | 15 | Jessica Harper | Preparing Your Home for a New Puppy |
+| 5 | Dog | health | beginner | — | — | Dog Health Checkup: What to Expect |
+| 6 | Dog | care | beginner | — | — | Dog Exercise Requirements: Breed-Specific Guide |
+| 7 | Dog | training | intermediate | — | — | Dog Socialization: Building Confidence and Good Behavior |
+| 8 | Dog | nutrition | intermediate | — | — | Understanding Dog Nutrition: Complete Feeding Guide |
+| 9 | Cat | care | beginner | — | — | Kitten Care Guide: First Year Essentials |
+| 10 | Cat | grooming | beginner | — | — | Complete Cat Grooming Guide |
+| 11 | Cat | training | intermediate | — | — | Cat Training Basics: Yes, You Can Train Your Cat! |
+| 12 | Cat | behavior | intermediate | — | — | Understanding Cat Behavior Problems |
+| 13 | Cat | health | intermediate | — | — | Common Cat Health Problems and Prevention |
+| 14 | Cat | care | beginner | — | — | Indoor Cat Enrichment: Keeping Your Cat Happy |
+| 15 | Dog | training | beginner | — | — | Complete Guide to Puppy Training |
+| 16 | Cat | nutrition | beginner | — | — | Understanding Cat Nutrition: A Complete Guide |
+| 17 | Dog | grooming | beginner | — | — | Dog Grooming Essentials: At-Home Care |
+| 18 | All | health | intermediate | — | — | Senior Pet Care: Special Considerations |
+| 19 | Bird | behavior | intermediate | — | — | Bird Behavior: Understanding Your Feathered Friend |
+| 20 | Fish | care | beginner | — | — | Aquarium Setup: Complete Beginner's Guide |
+
+Each record needs: a 1–2 sentence `excerpt`, 4–6 lowercase `tags`, a `featured_image`, an
+`author_name`, `reading_time_minutes` between 8 and 15, and a long markdown `content`
+(roughly 800–2000 words, structured as: `# Title`, `## Introduction`, 4–8 `##` sections with
+`###` subsections, bullet lists, `**bold**` emphasis, one blockquote, and a `## Conclusion`).
+
+Canonical example record (use verbatim as the quality/tone reference):
+
+```json
+{
+  "title": "Preparing Your Home for a New Puppy",
+  "species": "Dog",
+  "category": "care",
+  "difficulty_level": "beginner",
+  "excerpt": "Essential guide to puppy-proofing your home and gathering necessary supplies before bringing your new furry family member home.",
+  "reading_time_minutes": 15,
+  "author_name": "Jessica Harper",
+  "featured_image": "https://images.unsplash.com/photo-1601758228041-f3b2795255f1?w=800",
+  "tags": ["puppy", "preparation", "supplies", "safety", "new pet"],
+  "is_published": true,
+  "view_count": 0,
+  "save_count": 0,
+  "content": "# Preparing Home for New Puppy\n\n## Introduction\n\nBringing home a puppy is exciting! Proper preparation ensures a smooth transition and prevents problems.\n\n## Before Puppy Arrives\n\n**2-3 weeks before:**\n- Research/purchase supplies\n- Puppy-proof home\n- Find veterinarian\n- Plan time off work\n\n**Day of arrival:**\n- Quiet day planned\n- Supplies ready\n- Everyone prepared\n\n## Essential Supplies\n\n- Stainless steel or ceramic bowls (avoid plastic)\n- Crate sized so the puppy can stand and turn\n- Enzymatic cleaner for accidents\n- Adjustable collar with an ID tag\n- 4-6 ft leash\n- Chew toys, puzzle feeders, and a snuffle mat\n- Puppy shampoo, soft brush, nail clippers, toothbrush\n\n## Puppy-Proofing Your Home\n\nGet down to the puppy's eye level and remove hazards:\n- Electrical cords\n- Small swallowable objects (coins, batteries, hair ties)\n- Toxic plants and foods (chocolate, grapes, onions, xylitol)\n- Medications and cleaning products (locked away)\n\n> Keep the puppy out of the garage and basement entirely: antifreeze is deadly even in tiny amounts.\n\n### Kitchen\n\nSecure the trash can and lower cabinets; keep dish towels out of reach.\n\n### Living Room\n\nHide cords, protect furniture legs, and put houseplants on high shelves.\n\n### Yard\n\nCheck the fence for gaps and remove fertilizers, pesticides, and toxic plants.\n\n## Setting Up Puppy Space\n\nChoose a confinement area with water, toys, a bed, and a consistent potty spot. Feed meals inside the\ncrate to build a positive association, and never use the crate as punishment.\n\n## Preparing the Family\n\nDecide house rules before arrival (furniture, bedrooms, begging), assign feeding and potty duty, and\nteach children to be gentle and to let the puppy sleep.\n\n## First Day and First Week\n\nTake a potty break immediately on arrival, keep introductions quiet, expect a disturbed first night,\nand build a predictable daily routine of feeding, potty, play, naps, and short training sessions.\n\n## Common Mistakes to Avoid\n\n- Overwhelming the puppy with visitors\n- Giving free roam of the house too soon\n- Inconsistent rules between family members\n- Punishing accidents instead of rewarding outdoor potty\n\n## Conclusion\n\nProper preparation makes bringing home a puppy smoother and safer. Set up the space, the supplies,\nand the routine before the puppy arrives and the first weeks become far easier for everyone."
+}
+```
+
+Image pool used by the original seed (reuse freely):
+
+```
+https://images.unsplash.com/photo-1601758228041-f3b2795255f1?w=800
+https://images.unsplash.com/photo-1478098711619-5ab0b478d6e6?w=800
+https://images.unsplash.com/photo-1587300003388-59208cc962cb?w=800
+https://images.unsplash.com/photo-1568640347023-a616a30bc3bd?w=800
+```
+
+---
+
+## 10. Accessibility requirements
+
+- Every save/unsave control is a real button with an accessible name
+  ("Save guide" / "Remove from saved").
+- Species filter cards are buttons (or cards with `role="button"`, `tabIndex=0`, Enter/Space
+  handling), with `aria-pressed` reflecting selection.
+- Images have `alt` = guide title; decorative icons are `aria-hidden`.
+- The detail page `<h1>` is the guide title; sections use `h2`/`h3` from the markdown.
+- Contrast: all text/background pairs above meet WCAG AA at their sizes.
+- Focus states are visible on all interactive elements.
+
+---
+
+## 11. Mapping to another platform
+
+### 11.1 Data + API contract (stack-independent)
+
+| Operation | Contract |
+|---|---|
+| List published guides | `GET /guides?published=true&sort=-created_at` → array |
+| Get guide | `GET /guides/{id}` → object or 404 |
+| Increment views | `PATCH /guides/{id}` body `{ view_count: current + 1 }` (or a dedicated `POST /guides/{id}/view`) |
+| List my saves | `GET /saved-guides?user=me` → array |
+| Save | `POST /saved-guides` `{ guide_id, notes? }` + `PATCH /guides/{id}` `{ save_count: +1 }` |
+| Unsave | `DELETE /saved-guides/{id}` + `PATCH /guides/{id}` `{ save_count: max(0, current - 1) }` |
+| Update notes | `PATCH /saved-guides/{id}` `{ notes }` |
+
+If the backend can run transactions, do the counter change in the same transaction as the
+insert/delete. Otherwise retry-safe: recompute `save_count` as `COUNT(*)` from `saved_guides`
+(a nightly or on-read fallback is acceptable and more accurate).
+
+### 11.2 Base44 (current implementation)
+
+- Entities: `base44/entities/PetGuide.jsonc`, `base44/entities/SavedGuide.jsonc`.
+- Queries: `base44.entities.PetGuide.list('-created_date')`, `SavedGuide.list()`,
+  `.create()`, `.update(id, patch)`, `.delete(id)`.
+- Auth: `base44.auth.me()` returns `{ email, full_name, role }`.
+- UI: React 18 + Tailwind + shadcn/ui + lucide-react + framer-motion + react-markdown +
+  TanStack Query. Files: `src/pages/PetCareGuides.jsx`, `src/pages/GuideDetails.jsx`.
+- Routes come from `src/pages.config.js` (`"PetCareGuides"`, `"GuideDetails"`) and are rendered
+  by the router loop in `src/App.jsx`; `createPageUrl(name)` lowercases the name into a path.
+
+### 11.3 Plain React + REST backend
+
+- Replace TanStack Query calls with `fetch` inside `useEffect` + a small `useGuides` hook, or keep
+  TanStack Query and point the `queryFn`s at your REST endpoints.
+- Replace `base44.auth.me()` with your session hook; keep the `user.email` (or user id) key.
+- Keep shadcn/ui or map to Radix/MUI/Chakra equivalents — the card/select/tab/badge anatomy must
+  stay the same.
+- Run the two counter updates in a backend route so the client can't desync them.
+
+### 11.4 Next.js / SSR
+
+- Library page: server-fetch published guides, hydrate the filtered list client-side.
+- Reader page: server-fetch by `id`, return 404 when missing (renders the "Guide Not Found"
+  layout), and increment views in a non-blocking server action.
+- Search/filter stay client-side (dataset is small); never trigger a server round-trip per keystroke.
+
+### 11.5 Firebase / Supabase
+
+- `pet_guides` collection/table + `saved_guides` collection/table as in section 2.
+- Use a unique constraint / document id `${userId}_${guideId}` on saves.
+- Increment counters with atomic increment operators (`FieldValue.increment`, `rpc`, or SQL `+ 1`).
+- Enable RLS: guides readable by everyone when `is_published`; saved rows readable/writable only
+  by their owner.
+
+### 11.6 Non-React stacks
+
+The specification is behavior-first: any templating engine can reproduce the two screens.
+Required capabilities: server-side or client-side filtering over the fields in section 2.3,
+markdown rendering (server-side library such as `marked`/`markdown-it` or client-side),
+session-aware save actions, and the exact labels/copy in sections 4–6.
+
+---
+
+## 12. Copy inventory (exact strings)
+
+| Location | String |
+|---|---|
+| Page title | Pet Care Guides |
+| Page subtitle | Expert articles and resources to help you care for your beloved pets |
+| Species labels | Dogs · Cats · Birds · Fish · Other Pets |
+| Search placeholder | Search guides, topics, or tags... |
+| Category filter default | All Categories |
+| Difficulty filter default | All Levels |
+| Difficulty options | Beginner · Intermediate · Advanced |
+| Tab 1 | All Guides ({count}) |
+| Tab 2 | Saved ({count}) |
+| Empty (no results) | No Guides Found |
+| Empty hint (browse) | Try adjusting your filters or search criteria |
+| Empty hint (saved) | You haven't saved any guides yet. Start exploring and save your favorites! |
+| Login prompt | Please login to save guides |
+| Reader back button | Back to Guides |
+| Reader not found title | Guide Not Found |
+| Reader not found body | The guide you're looking for doesn't exist. |
+| Reader share | Share |
+| Reader save | Save Guide / Saved |
+| Clipboard fallback | Link copied to clipboard! |
+| Notes heading | Your Personal Notes |
+| Notes placeholder | Add your personal notes about this guide... |
+| Notes save button | Save Notes / Saving... |
+| Tags heading | Tags |
+| Stat suffixes | " min" (card) · " min read" · " views" · " saves" |
+
+---
+
+## 13. Acceptance checklist
+
+- [ ] Library route renders header, 5 species cards, search + 2 selects, 2 tabs, and a 3-column card grid.
+- [ ] Only published guides appear; newest first.
+- [ ] Species card filters correctly (includes `All` guides) and toggles off on second click.
+- [ ] Search matches title, excerpt, and tag fragments, case-insensitively.
+- [ ] Category and difficulty selects filter; combining all filters uses AND.
+- [ ] Tab counts are accurate; Saved tab shows only the current user's saves.
+- [ ] Heart saves/unsaves without navigating; counter and heart update after the request.
+- [ ] Logged-out save attempt shows "Please login to save guides" and changes nothing.
+- [ ] Loading shows 6 skeleton cards; both empty states show the correct copy.
+- [ ] Card click opens `/guidedetails?id=…`; browser back returns with filters intact (state is local, so filters reset — acceptable and current behavior).
+- [ ] Detail page shows hero (or no-image header), badges, meta card, author row, excerpt, markdown content, tags, and — when saved — the notes card.
+- [ ] Opening a guide increments `view_count` exactly once per load.
+- [ ] Save/unsave on the detail page updates the button, counters, and the library list.
+- [ ] Notes persist per user and prefill on return.
+- [ ] Share uses the Web Share API, falling back to clipboard + alert.
+- [ ] Invalid/missing `id` shows "Guide Not Found" after loading, with a working back button.
+- [ ] Responsive at 375px, 768px, 1024px, and 1440px widths with no overflow.
+- [ ] Keyboard focus is visible; buttons have accessible names.
+- [ ] `save_count` never goes below zero; duplicate saves for one user are impossible.

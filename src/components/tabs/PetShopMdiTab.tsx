@@ -38,6 +38,8 @@ import {
   PetShopCartItem,
 } from '../../types';
 import { initialStaffPurchasePrivileges } from '../../data/mockDatabase';
+import { SellerProductManagement } from '../commerce/SellerProductManagement';
+import { SellerOrderManagement } from '../commerce/SellerOrderManagement';
 
 interface MdiTabItem {
   id: string;
@@ -59,6 +61,7 @@ interface PetShopMdiTabProps {
   onUpdateStaffPrivileges: (privileges: StaffPurchasePrivilege[]) => void;
   pets: Pet[];
   owners: Owner[];
+  onNavigate?: (path: string) => void;
 }
 
 export const PetShopMdiTab: React.FC<PetShopMdiTabProps> = ({
@@ -70,7 +73,9 @@ export const PetShopMdiTab: React.FC<PetShopMdiTabProps> = ({
   onUpdateStaffPrivileges,
   pets,
   owners,
+  onNavigate,
 }) => {
+  const [managementMode, setManagementMode] = useState<'mdi' | 'seller_products' | 'seller_orders'>('mdi');
   // MDI Open Tabs State
   const [mdiTabs, setMdiTabs] = useState<MdiTabItem[]>([
     {
@@ -295,24 +300,89 @@ export const PetShopMdiTab: React.FC<PetShopMdiTabProps> = ({
         </div>
 
         {/* Quick New MDI Tab Buttons */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => handleCreateNewTab('customer_sale')}
-            className="bg-[#4A6741] hover:bg-[#384E31] text-white text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-md transition-all active:scale-95"
+            type="button"
+            onClick={() => setManagementMode('mdi')}
+            className={`text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer ${
+              managementMode === 'mdi'
+                ? 'bg-[#4A6741] text-white shadow-md'
+                : 'bg-[#1E271A] text-[#A3B899] hover:text-white border border-[#4A6741]'
+            }`}
           >
-            <Plus className="w-4 h-4" />
-            فاکتور فروش جدید
+            <Layers className="w-4 h-4" />
+            فروش و انبار (MDI)
           </button>
           <button
-            onClick={() => handleCreateNewTab('supplier_purchase')}
-            className="bg-[#1E271A] hover:bg-[#2D3A27] text-[#A3B899] hover:text-white border border-[#4A6741] text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition-all"
+            type="button"
+            onClick={() => setManagementMode('seller_orders')}
+            className={`text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer ${
+              managementMode === 'seller_orders'
+                ? 'bg-emerald-600 text-white shadow-md'
+                : 'bg-[#1E271A] text-[#A3B899] hover:text-white border border-[#4A6741]'
+            }`}
           >
-            <Building className="w-4 h-4" />
-            سفارش تامین از شرکت
+            <Package className="w-4 h-4" />
+            سفارشات آنلاین مشتریان
           </button>
+          <button
+            type="button"
+            onClick={() => setManagementMode('seller_products')}
+            className={`text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer ${
+              managementMode === 'seller_products'
+                ? 'bg-emerald-600 text-white shadow-md'
+                : 'bg-[#1E271A] text-[#A3B899] hover:text-white border border-[#4A6741]'
+            }`}
+          >
+            <ShoppingBag className="w-4 h-4" />
+            مدیریت کاتالوگ فروشگاه
+          </button>
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('/shop')}
+              className="bg-white/10 hover:bg-white/20 text-white border border-white/25 text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              مشاهده ویترین آنلاین
+            </button>
+          )}
+          {managementMode === 'mdi' && (
+            <>
+              <button
+                onClick={() => handleCreateNewTab('customer_sale')}
+                className="bg-[#4A6741] hover:bg-[#384E31] text-white text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-md transition-all active:scale-95"
+              >
+                <Plus className="w-4 h-4" />
+                فاکتور فروش جدید
+              </button>
+              <button
+                onClick={() => handleCreateNewTab('supplier_purchase')}
+                className="bg-[#1E271A] hover:bg-[#2D3A27] text-[#A3B899] hover:text-white border border-[#4A6741] text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition-all"
+              >
+                <Building className="w-4 h-4" />
+                سفارش تامین از شرکت
+              </button>
+            </>
+          )}
         </div>
       </div>
 
+      {managementMode === 'seller_orders' ? (
+        <div className="bg-white p-6 rounded-2xl border border-[#E6E9DF] shadow-xs">
+          <SellerOrderManagement />
+        </div>
+      ) : managementMode === 'seller_products' ? (
+        <div className="bg-white p-6 rounded-2xl border border-[#E6E9DF] shadow-xs">
+          <SellerProductManagement
+            onNavigate={(path) => {
+              if (onNavigate) onNavigate(path);
+              else window.location.href = path;
+            }}
+          />
+        </div>
+      ) : (
+        <>
       {/* MDI TABS BAR */}
       <div className="bg-[#1E271A] p-2 rounded-2xl border border-[#384E31] flex items-center gap-2 overflow-x-auto">
         {mdiTabs.map((tab) => (
@@ -535,7 +605,7 @@ export const PetShopMdiTab: React.FC<PetShopMdiTabProps> = ({
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={activeTab.isStaffPurchase}
+                    checked={Boolean(activeTab.isStaffPurchase)}
                     onChange={(e) => {
                       const defaultStaffId = safeStaffPrivileges.length > 0 ? safeStaffPrivileges[0].staffId : undefined;
                       const updated = mdiTabs.map((t) =>
@@ -678,6 +748,8 @@ export const PetShopMdiTab: React.FC<PetShopMdiTabProps> = ({
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
 
       {/* SMART BARCODE RESULT MODAL */}

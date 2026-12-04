@@ -482,7 +482,7 @@ export const initialVisits: VisitRecord[] = [
         instructions: 'ماساژ ملایم روی خط لثه بدون شستشو با آب.',
       },
     ],
-    procedures: ['جرم‌گیری دندان با دستگاه التراسونیک پیزو', 'پولیش مینای دندان با خمیر فلورایددار', 'بیهوشی گاز ایزوفلوران کوتاه'],
+    procedures: ['جرم‌گیری دندان با دستگاه التراسونیک پیزو', 'پولیش مینای دندان با خمیر فلورایددار', 'مراقبت و پایش کوتاه‌مدت در بخش'],
     serviceType: 'general_exam',
     documentationStatus: 'uploaded',
     documentReminderActive: false,
@@ -702,7 +702,7 @@ export const initialClinicQueues: ClinicQueueDefinition[] = [
     id: 'q-surg',
     code: 'surgery',
     title: 'صف جراحی تخصصی و عقیم‌سازی',
-    description: 'جراحی‌های بافت نرم، ارتوپدی و عقیم‌سازی (نیاز به اتاق عمل، بیهوشی استنشاقی و بیعانه رزرو وقت)',
+    description: 'جراحی‌های بافت نرم، ارتوپدی و عقیم‌سازی (نیاز به اتاق عمل، مراقبت ویژه و بیعانه رزرو وقت)',
     requiresDeposit: true,
     defaultDepositAmountToman: 2000000,
     avgDurationMinutes: 90,
@@ -1299,9 +1299,9 @@ export const initialInvoices: Invoice[] = [
     date: '۱۴۰۳/۰۵/۲۸',
     items: [
       { id: 'itm-1', title: 'عمل جراحی ارتوپدی TPLO زانو', category: 'surgery', unitPrice: 6500000, quantity: 1, total: 6500000 },
-      { id: 'itm-2', title: 'بیهوشی عمومی گاز ایزوفلوران و پایش مانیتورینگ', category: 'surgery', unitPrice: 1200000, quantity: 1, total: 1200000 },
+      { id: 'itm-2', title: 'پایش تخصصی علائم حیاتی و مانیتورینگ اتاق عمل', category: 'surgery', unitPrice: 1200000, quantity: 1, total: 1200000 },
       { id: 'itm-3', title: 'رادیوگرافی دیجیتال قبل و بعد از عمل', category: 'radiology', unitPrice: 450000, quantity: 2, total: 900000 },
-      { id: 'itm-4', title: 'داروهای بیهوشی و بسته آنتی‌بیوتیک پس از عمل', category: 'medication', unitPrice: 850000, quantity: 1, total: 850000 },
+      { id: 'itm-4', title: 'کیت دارویی و مصرفی اتاق عمل و بسته آنتی‌بیوتیک پس از عمل', category: 'medication', unitPrice: 850000, quantity: 1, total: 850000 },
     ],
     subtotal: 9450000,
     discount: 450000,
@@ -1544,17 +1544,17 @@ export const initialPrintTemplates: PrintTemplate[] = [
   {
     id: 'tmpl-3',
     code: 'surgery_consent',
-    title: 'رضایت‌نامه و برائت‌نامه جراحی و بیهوشی',
-    description: 'فرم قانونی رضایت آگاهانه سرپرست برای انجام اعمال جراحی و بیهوشی عمومی',
+    title: 'رضایت‌نامه و برائت‌نامه عمل جراحی و اتاق عمل',
+    description: 'فرم قانونی رضایت آگاهانه سرپرست برای انجام اعمال جراحی و مراقبت‌های اتاق عمل',
     variables: ['{{owner_name}}', '{{national_id}}', '{{pet_name}}', '{{surgery_name}}', '{{vet_name}}', '{{date}}'],
     contentHtml: `<div style="border: 2px solid #334155; border-radius: 8px; padding: 24px; font-family: 'Vazirmatn', sans-serif; background: #ffffff; color: #1e293b; max-width: 750px; margin: auto; font-size: 13px; line-height: 2;">
   <div style="text-align: center; border-bottom: 2px solid #334155; padding-bottom: 12px; margin-bottom: 16px;">
-    <h2 style="margin: 0; font-size: 19px; color: #0f172a;">فرم رضایت‌نامه و برائت‌نامه اعمال جراحی و بیهوشی عمومی</h2>
+    <h2 style="margin: 0; font-size: 19px; color: #0f172a;">فرم رضایت‌نامه و برائت‌نامه اعمال جراحی و اتاق عمل</h2>
     <div style="font-size: 12px; color: #64748b;">کلینیک تخصصی دامپزشکی</div>
   </div>
 
   <p>
-    اینجانب <strong>{{owner_name}}</strong> دارای کد ملی <strong>{{national_id}}</strong>، به عنوان سرپرست حیوان خانگی به نام <strong>{{pet_name}}</strong>، با آگاهی کامل از خطرات و عوارض غیرقابل پیش‌بینی بیهوشی عمومی، واکنش‌های دارویی و روند جراحی <strong>{{surgery_name}}</strong>، رضایت کامل و بی‌قید و شرط خود را جهت انجام اقدام درمانی توسط تیم جراحی به سرپرستی <strong>{{vet_name}}</strong> اعلام می‌دارم.
+    اینجانب <strong>{{owner_name}}</strong> دارای کد ملی <strong>{{national_id}}</strong>، به عنوان سرپرست حیوان خانگی به نام <strong>{{pet_name}}</strong>، با آگاهی کامل از ریسک‌های بالینی، واکنش‌های دارویی و روند جراحی <strong>{{surgery_name}}</strong>، رضایت کامل و بی‌قید و شرط خود را جهت انجام اقدام درمانی توسط تیم جراحی به سرپرستی <strong>{{vet_name}}</strong> اعلام می‌دارم.
   </p>
 
   <ul style="padding-right: 20px; color: #475569; margin: 12px 0;">
@@ -3424,7 +3424,7 @@ export const initialGroomingPortfolio: GroomingPortfolioItem[] = [
     ownerName: 'خانم شمس',
     beforePhotoUrl: 'https://images.unsplash.com/photo-1533738363-b7f9aef128ce?w=300&auto=format&fit=crop&q=80',
     afterPhotoUrl: 'https://images.unsplash.com/photo-1514888286974-6c03e2ca1dba?w=300&auto=format&fit=crop&q=80',
-    serviceTitle: 'اصلاح شیری کلاسی بدون بیهوشی + شستشوی چشم و گوش',
+    serviceTitle: 'اصلاح شیری کلاسیک و آرام‌سازی ملایم + شستشوی چشم و گوش',
     completedDate: 'دیروز، ساعت ۱۵:۳۰',
     ownerConsentStatus: 'approved_by_owner',
     managerPolicyStatus: 'approved',
@@ -3459,7 +3459,7 @@ export const initialSurgerySessions: SurgeryOperationSession[] = [
       bloodWorkVerified: true,
       consentSigned: true,
       depositPaid: true,
-      anesthesiaProtocol: 'پروپوفول اینداکشن + ایزوفلوران ۲٪ استنشاقی وریدی مداوم',
+      anesthesiaProtocol: 'آماده‌سازی استاندارد اتاق عمل + پایش مستمر قلبی و اکسیژن‌رسانی',
     },
     vitalsMonitoring: [
       { time: '۰۹:۴۰', heartRate: 98, spo2: 99, etco2: 38, systolicBp: 115, bodyTempC: 37.8, isAlarm: false },
@@ -3530,7 +3530,7 @@ export const initialSurgerySessions: SurgeryOperationSession[] = [
       bloodWorkVerified: true,
       consentSigned: true,
       depositPaid: true,
-      anesthesiaProtocol: 'کتامین + میدازولام + ایزوفلوران استنشاقی ماسک اطفال',
+      anesthesiaProtocol: 'آماده‌سازی استاندارد پیش از عمل + پایش مداوم علائم حیاتی',
     },
     vitalsMonitoring: [],
     photos: [],
@@ -3580,9 +3580,9 @@ export const initialSurgeryOperations = initialSurgerySessions;
 export const initialSurgeryEmergencyProtocols = [
   {
     code: 'EP-01',
-    title: 'برادی‌کاردی و ایست قلبی حین بیهوشی (CPR Protocol)',
+    title: 'برادی‌کاردی و ایست قلبی حین عمل (CPR Protocol)',
     steps: [
-      'قطع فوری گاز بیهوشی ایزوفلوران و اکسیژن‌رسانی ۱۰۰٪ با آمبوبگ',
+      'ارزیابی فوری راه هوایی و اکسیژن‌رسانی ۱۰۰٪ با آمبوبگ',
       'تزریق آتروپین وریدی ۰.۰۴ میلی‌گرم به ازای هر کیلوگرم',
       'ماساژ قلبی قفسه سینه با ریتم ۱۰۰ الی ۱۲۰ بار در دقیقه',
       'آماده‌سازی اپی‌نفرین ۰.۰۱ میلی‌گرم/کیلوگرم در صورت عدم پاسخ پس از ۲ دقیقه',

@@ -1,23 +1,20 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   CloudUpload,
   RefreshCw,
   CheckCircle2,
   Database,
-  FileSpreadsheet,
-  Upload,
   AlertCircle,
-  Eye,
   Sparkles,
-  ArrowRight,
   ShieldCheck,
-  Smartphone,
-  Send,
-  User,
+  Settings,
+  Save,
+  XCircle,
+  Clock,
 } from 'lucide-react';
 import { CloudSyncQueueItem, Pet, VisitRecord } from '../../types';
 import { DeploymentTopologySwitcher } from '../it/DeploymentTopologySwitcher';
-import { apiClient } from '../../services/apiClient';
+import { apiClient, clinicFetch } from '../../services/apiClient';
 
 interface CloudSyncMigrationTabProps {
   syncQueue: CloudSyncQueueItem[];
@@ -27,6 +24,34 @@ interface CloudSyncMigrationTabProps {
   onMigrationCommitted?: () => void;
   externalJsonPayload?: string;
   initialTab?: 'sync' | 'portal_preview' | 'migration' | 'deployment_topology';
+}
+
+interface CloudSyncStatusResponse {
+  isConfigured: boolean;
+  isOnline: boolean;
+  targetUrl: string | null;
+  hasApiKey: boolean;
+  autoSyncEnabled: boolean;
+  lastSyncTime: string | null;
+  lastSyncStatus: 'never' | 'success' | 'error';
+  lastError: string | null;
+  lastSyncedCount: number;
+  nextScheduledSync: string;
+  pendingRecordsCount: number;
+  queue: CloudSyncQueueItem[];
+}
+
+interface SyncDiagnostics {
+  stage?: string;
+  errorCode?: string;
+  httpStatus?: number;
+  statusText?: string;
+  targetUrl?: string | null;
+  reason?: string;
+  responseSnippet?: string;
+  durationMs?: number;
+  pendingCount?: number;
+  hint?: string;
 }
 
 export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
@@ -40,81 +65,171 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'sync' | 'portal_preview' | 'migration' | 'deployment_topology'>(initialTab);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [syncSuccessToast, setSyncSuccessToast] = useState<string | null>(null);
+  const [syncResultBanner, setSyncResultBanner] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    diagnostics?: SyncDiagnostics;
+  } | null>(null);
+
+  const [syncStatus, setSyncStatus] = useState<CloudSyncStatusResponse | null>(null);
+  const [targetUrlInput, setTargetUrlInput] = useState('');
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [autoSyncInput, setAutoSyncInput] = useState(false);
+  const [isSavingConfig, setIsSavingConfig] = useState(false);
+  const [configToast, setConfigToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
   const [isCommitting, setIsCommitting] = useState(false);
   const [commitSuccessToast, setCommitSuccessToast] = useState<string | null>(null);
+  const [commitErrorToast, setCommitErrorToast] = useState<string | null>(null);
 
-  // Migration State
-  const [rawJsonInput, setRawJsonInput] = useState(
-    externalJsonPayload ||
-      JSON.stringify(
-        [
-          { petName: 'تامی', species: 'سگ', breed: 'پودل', owner: 'مهندس رضایی', phone: '09121112233', microchip: '985141009876543' },
-          { petName: 'تامی', species: 'سگ', breed: 'پودل', owner: 'مهندس رضایی', phone: '989121112233' }, // Duplicate
-          { petName: 'برفی', species: 'گربه', breed: 'پرشین', owner: 'خانم شمس', phone: '09355554433' },
-        ],
-        null,
-        2
-      )
-  );
+  // Migration State (empty by default - never prefill demo records)
+  const [rawJsonInput, setRawJsonInput] = useState(externalJsonPayload || '');
+  const [isMigrating, setIsMigrating] = useState(false);
+  const [migrationError, setMigrationError] = useState<string | null>(null);
+  const [migrationResult, setMigrationResult] = useState<any>(null);
 
-  React.useEffect(() => {
+  const loadSyncStatus = useCallback(async () => {
+    try {
+      const res = await clinicFetch('/api/sync/status');
+      const data = await res.json();
+      if (res.ok && data) {
+        setSyncStatus(data);
+        setTargetUrlInput(data.targetUrl || '');
+        setAutoSyncInput(Boolean(data.autoSyncEnabled));
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSyncStatus();
+  }, [loadSyncStatus]);
+
+  useEffect(() => {
     if (externalJsonPayload) {
       setRawJsonInput(externalJsonPayload);
       setActiveTab('migration');
     }
   }, [externalJsonPayload]);
-  const [isMigrating, setIsMigrating] = useState(false);
-  const [migrationResult, setMigrationResult] = useState<any>(null);
+
+  const handleSaveSyncConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingConfig(true);
+    setConfigToast(null);
+    try {
+      const res = await clinicFetch('/api/sync/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetUrl: targetUrlInput.trim(),
+          apiKey: apiKeyInput.trim() || undefined,
+          autoSyncEnabled: autoSyncInput,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setConfigToast({
+          type: 'error',
+          text: data.error || `ذخیره تنظیمات ناموفق بود (کد ${res.status}).`,
+        });
+      } else {
+        setConfigToast({
+          type: 'success',
+          text: data.message || 'تنظیمات همگام‌سازی ابری ذخیره شد.',
+        });
+        setApiKeyInput('');
+        await loadSyncStatus();
+      }
+    } catch (err: any) {
+      setConfigToast({
+        type: 'error',
+        text: `خطای شبکه در ذخیره تنظیمات: ${err?.message || 'نامشخص'}`,
+      });
+    } finally {
+      setIsSavingConfig(false);
+    }
+  };
 
   const handleRunSync = async () => {
     setIsSyncing(true);
+    setSyncResultBanner(null);
     try {
-      const res = await fetch('/api/sync/trigger', { method: 'POST' });
+      const res = await clinicFetch('/api/sync/trigger', { method: 'POST' });
       const data = await res.json();
+      await loadSyncStatus();
+
+      if (!res.ok || !data.success) {
+        setSyncResultBanner({
+          type: 'error',
+          message: data.error || `همگام‌سازی ابری ناموفق بود (HTTP ${res.status}).`,
+          diagnostics: data.diagnostics || { httpStatus: res.status },
+        });
+        return;
+      }
+
       onTriggerSyncNow();
-      setSyncSuccessToast(data.message || 'اطلاعات با موفقیت با سرور ابری همگام گردید.');
-    } catch {
-      onTriggerSyncNow();
-      setSyncSuccessToast('همگام‌سازی ابری با موفقیت شبیه‌سازی شد.');
+      setSyncResultBanner({
+        type: 'success',
+        message: data.message || 'همگام‌سازی واقعی با پورتال مقصد با موفقیت انجام شد.',
+      });
+    } catch (err: any) {
+      setSyncResultBanner({
+        type: 'error',
+        message: `خطا در برقراری ارتباط با سرور برای اجرای همگام‌سازی: ${err?.message || 'Network Error'}`,
+        diagnostics: {
+          stage: 'client_request',
+          errorCode: err?.name || 'FETCH_ERROR',
+          reason: err?.message || 'ارتباط با API داخلی سرور برقرار نشد.',
+        },
+      });
     } finally {
       setIsSyncing(false);
-      setTimeout(() => setSyncSuccessToast(null), 4000);
     }
   };
 
   const handleProcessMigration = async () => {
-    setIsMigrating(true);
+    setMigrationError(null);
     setMigrationResult(null);
 
-    try {
-      let parsed = [];
-      try {
-        parsed = JSON.parse(rawJsonInput);
-      } catch {
-        alert('فرمت JSON وارد شده معتبر نمی‌باشد.');
-        setIsMigrating(false);
-        return;
-      }
+    if (!rawJsonInput.trim()) {
+      setMigrationError('لطفاً ابتدا داده‌های JSON واقعی استخراج‌شده را در کادر بالا وارد نمایید.');
+      return;
+    }
 
-      const res = await fetch('/api/migration/process', {
+    let parsed: any = [];
+    try {
+      parsed = JSON.parse(rawJsonInput);
+    } catch {
+      setMigrationError('فرمت JSON وارد شده معتبر نمی‌باشد.');
+      return;
+    }
+
+    setIsMigrating(true);
+    try {
+      const res = await clinicFetch('/api/migration/process', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ rawData: parsed }),
       });
       const data = await res.json();
-      setMigrationResult(data);
-    } catch (err) {
-      console.error(err);
-      alert('خطا در ارتباط با سرویس پالایش داده‌ها.');
+      if (!res.ok || !data.success) {
+        setMigrationError(data.error || `خطا در پردازش پالایش داده‌ها (HTTP ${res.status}).`);
+      } else {
+        setMigrationResult(data);
+      }
+    } catch (err: any) {
+      setMigrationError(`خطا در ارتباط با سرویس پالایش داده‌ها: ${err?.message || 'Network Error'}`);
     } finally {
       setIsMigrating(false);
     }
   };
 
   const handleCommitToDatabase = async () => {
+    setCommitErrorToast(null);
+    setCommitSuccessToast(null);
     if (!migrationResult || !migrationResult.cleansedSample || migrationResult.cleansedSample.length === 0) {
-      alert('هیچ رکوردی برای انتقال نهایی یافت نشد.');
+      setCommitErrorToast('هیچ رکوردی برای انتقال نهایی یافت نشد.');
       return;
     }
     setIsCommitting(true);
@@ -126,35 +241,37 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
           onMigrationCommitted();
         }
       } else {
-        alert('خطا در ثبت داده‌ها: ' + (res.message || 'نامشخص'));
+        setCommitErrorToast('خطا در ثبت داده‌ها: ' + (res.message || 'نامشخص'));
       }
-    } catch (e) {
-      console.error(e);
-      alert('خطا در اتصال به سرور جهت ذخیره پایگاه‌داده.');
+    } catch (e: any) {
+      setCommitErrorToast(`خطا در اتصال به سرور جهت ذخیره پایگاه‌داده: ${e?.message || 'نامشخص'}`);
     } finally {
       setIsCommitting(false);
-      setTimeout(() => setCommitSuccessToast(null), 6000);
     }
   };
 
+  const effectiveQueue = syncStatus?.queue && syncStatus.queue.length >= 0 ? syncStatus.queue : syncQueue;
+  const previewPet = pets[0];
+  const latestVisit = previewPet
+    ? visits.find((v) => v.petId === previewPet.id) || visits[0]
+    : visits[0];
+
   return (
     <div id="tab-cloud-migration" className="space-y-6 animate-fadeIn pb-12">
-      
       {/* Top Controls & Sub-tabs */}
       <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
-        
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-2xl bg-sky-600 text-white flex items-center justify-center shadow-xs">
             <CloudUpload className="w-5 h-5" />
           </div>
           <div>
             <h2 className="text-base font-black text-slate-900">همگام‌سازی ابری، پورتال سرپرستان و پالایش داده</h2>
-            <p className="text-xs text-slate-500">پشتیبان‌گیری شبانه، اپلیکیشن سرپرست حیوان و انتقال سوابق قدیمی</p>
+            <p className="text-xs text-slate-500">ارسال واقعی داده‌ها به پورتال مقصد و انتقال سوابق قدیمی بدون داده‌های نمایشی</p>
           </div>
         </div>
 
         {/* Sub-tabs */}
-        <div className="flex bg-slate-100 p-1 rounded-2xl border border-slate-200 text-xs">
+        <div className="flex bg-slate-100 p-1 rounded-2xl border border-slate-200 text-xs flex-wrap">
           <button
             onClick={() => setActiveTab('sync')}
             className={`px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer ${
@@ -169,7 +286,7 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
               activeTab === 'portal_preview' ? 'bg-white text-emerald-900 shadow-xs' : 'text-slate-600'
             }`}
           >
-            پیش‌نمایش پورتال سرپرستان
+            نمای پورتال سرپرستان
           </button>
           <button
             onClick={() => setActiveTab('migration')}
@@ -188,14 +305,73 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
             سوئیچ استقرار ۳ گانه (LAN / VPS / Cloud)
           </button>
         </div>
-
       </div>
 
-      {/* Sync Success Toast */}
-      {syncSuccessToast && (
-        <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-2xl flex items-center gap-2.5 text-xs font-bold animate-fadeIn shadow-xs">
-          <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-          <span>{syncSuccessToast}</span>
+      {/* Sync Result Banner (Success OR Detailed Error Diagnostics) */}
+      {syncResultBanner && (
+        <div
+          role={syncResultBanner.type === 'error' ? 'alert' : 'status'}
+          className={`p-4 rounded-2xl border text-xs space-y-2 animate-fadeIn shadow-xs ${
+            syncResultBanner.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+              : 'bg-rose-50 border-rose-300 text-rose-950'
+          }`}
+        >
+          <div className="flex items-start gap-2.5 font-bold">
+            {syncResultBanner.type === 'success' ? (
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <XCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            )}
+            <div className="flex-1 space-y-1">
+              <div>{syncResultBanner.message}</div>
+              {syncResultBanner.diagnostics && (
+                <div className="mt-2 bg-white/80 border border-rose-200 rounded-xl p-3 font-normal text-[11px] space-y-1">
+                  <div className="font-bold text-rose-900 mb-1">جزئیات فنی و عارضه‌یابی خطا:</div>
+                  {syncResultBanner.diagnostics.stage && (
+                    <div>
+                      <span className="text-slate-500">مرحله: </span>
+                      <span className="font-mono font-bold">{syncResultBanner.diagnostics.stage}</span>
+                    </div>
+                  )}
+                  {syncResultBanner.diagnostics.errorCode && (
+                    <div>
+                      <span className="text-slate-500">کد خطا: </span>
+                      <span className="font-mono font-bold text-rose-700">{syncResultBanner.diagnostics.errorCode}</span>
+                    </div>
+                  )}
+                  {syncResultBanner.diagnostics.httpStatus !== undefined && (
+                    <div>
+                      <span className="text-slate-500">کد وضعیت HTTP: </span>
+                      <span className="font-mono font-bold">{syncResultBanner.diagnostics.httpStatus}</span>
+                    </div>
+                  )}
+                  {syncResultBanner.diagnostics.targetUrl && (
+                    <div dir="ltr" className="text-right">
+                      <span className="text-slate-500">Target URL: </span>
+                      <span className="font-mono">{syncResultBanner.diagnostics.targetUrl}</span>
+                    </div>
+                  )}
+                  {syncResultBanner.diagnostics.reason && (
+                    <div>
+                      <span className="text-slate-500">علت دقیق: </span>
+                      <span>{syncResultBanner.diagnostics.reason}</span>
+                    </div>
+                  )}
+                  {syncResultBanner.diagnostics.hint && (
+                    <div className="text-amber-800 font-bold pt-1">
+                      راهنما: {syncResultBanner.diagnostics.hint}
+                    </div>
+                  )}
+                  {syncResultBanner.diagnostics.responseSnippet && (
+                    <pre className="bg-slate-900 text-rose-200 p-2 rounded-lg font-mono text-[10px] overflow-x-auto" dir="ltr">
+                      {syncResultBanner.diagnostics.responseSnippet}
+                    </pre>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -204,14 +380,51 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
         <div className="space-y-6">
           <div className="bg-gradient-to-r from-sky-900 to-indigo-950 text-white rounded-3xl p-6 shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
             <div className="space-y-2 max-w-xl">
-              <div className="inline-flex items-center gap-2 bg-sky-500/20 text-sky-300 border border-sky-400/30 px-3 py-1 rounded-full text-xs font-bold">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>همگام‌سازی دوطرفه رمزنگاری شده (SSL/TLS)</span>
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="inline-flex items-center gap-2 bg-sky-500/20 text-sky-300 border border-sky-400/30 px-3 py-1 rounded-full text-xs font-bold">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>همگام‌سازی رمزنگاری شده (HTTPS POST)</span>
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold ${
+                    syncStatus?.isOnline
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                      : syncStatus?.isConfigured
+                      ? 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
+                      : 'bg-rose-500/20 text-rose-300 border border-rose-400/40'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      syncStatus?.isOnline
+                        ? 'bg-emerald-400'
+                        : syncStatus?.isConfigured
+                        ? 'bg-amber-400'
+                        : 'bg-rose-400'
+                    }`}
+                  />
+                  {syncStatus?.isOnline
+                    ? 'متصل و تایید شده'
+                    : syncStatus?.isConfigured
+                    ? 'تنظیم شده (تایید نشده / خطا)'
+                    : 'پیکربندی نشده (آفلاین)'}
+                </span>
               </div>
-              <h3 className="text-xl font-black text-white">اتصال پایدار سرور محلی کلینیک به کلاود</h3>
+              <h3 className="text-xl font-black text-white">ارسال واقعی داده‌های کلینیک به پورتال ابری</h3>
               <p className="text-xs text-slate-300 leading-relaxed">
-                تمام ویزیت‌ها، تراکنش‌ها و واکسن‌های ثبت شده به صورت خودکار هر شب ساعت ۰۰:۰۰ (یا به صورت دستی) به سرور ابری کلینیک منتقل می‌شوند تا سرپرستان به شناسنامه و سوابق دسترسی داشته باشند.
+                هنگام اجرای همگام‌سازی دستی، سرور بسته اطلاعاتی بیماران و ردیف‌های در صف را به نشانی مقصد تنظیم‌شده ارسال می‌کند و نتیجه یا علت دقیق عدم موفقیت را گزارش می‌دهد.
               </p>
+              {syncStatus?.lastSyncTime && (
+                <div className="text-[11px] text-slate-300 flex items-center gap-1.5 font-mono">
+                  <Clock className="w-3.5 h-3.5 text-sky-300" />
+                  <span>آخرین همگام‌سازی موفق: {new Date(syncStatus.lastSyncTime).toLocaleString('fa-IR')}</span>
+                </div>
+              )}
+              {!syncStatus?.isOnline && syncStatus?.lastError && (
+                <div className="text-[11px] text-rose-200 bg-rose-950/50 border border-rose-500/30 rounded-xl px-3 py-1.5">
+                  آخرین خطا: {syncStatus.lastError}
+                </div>
+              )}
             </div>
 
             <button
@@ -220,16 +433,88 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
               className="bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 px-6 py-3 rounded-2xl font-black text-xs flex items-center gap-2 shadow-lg transition-all cursor-pointer whitespace-nowrap"
             >
               <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span>{isSyncing ? 'در حال همگام‌سازی با کلاود...' : 'همگام‌سازی دستی فوری'}</span>
+              <span>{isSyncing ? 'در حال ارسال واقعی به سرور مقصد...' : 'همگام‌سازی دستی فوری'}</span>
             </button>
           </div>
+
+          {/* Endpoint Configuration Card */}
+          <form onSubmit={handleSaveSyncConfig} className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Settings className="w-4 h-4 text-sky-700" />
+                <h4 className="text-xs font-black text-slate-900">تنظیمات نشانی سرور مقصد همگام‌سازی ابری</h4>
+              </div>
+              <span className="text-[11px] text-slate-500 font-mono">
+                {syncStatus?.hasApiKey ? 'کلید احراز هویت (Bearer): تنظیم شده' : 'بدون کلید احراز هویت'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">نشانی وب‌هوک یا API پورتال مقصد (HTTPS):</label>
+                <input
+                  type="url"
+                  dir="ltr"
+                  value={targetUrlInput}
+                  onChange={(e) => setTargetUrlInput(e.target.value)}
+                  placeholder="https://portal.mehreganpetclinic.ir/api/clinic-sync"
+                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50 font-mono text-xs outline-none focus:ring-2 focus:ring-sky-600"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">کلید امنیتی API مقصد (Bearer Token - اختیاری):</label>
+                <input
+                  type="password"
+                  dir="ltr"
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                  placeholder={syncStatus?.hasApiKey ? '•••••••• (برای تغییر مقدار جدید وارد کنید)' : 'مثال: sync_live_...'}
+                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50 font-mono text-xs outline-none focus:ring-2 focus:ring-sky-600"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoSyncInput}
+                  onChange={(e) => setAutoSyncInput(e.target.checked)}
+                  className="rounded text-sky-600"
+                />
+                <span>تلاش دوره‌ای خودکار در صورت پیکربندی نشانی معتبر</span>
+              </label>
+
+              <button
+                type="submit"
+                disabled={isSavingConfig}
+                className="bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-black px-5 py-2.5 rounded-xl flex items-center gap-2 cursor-pointer self-end sm:self-auto"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{isSavingConfig ? 'در حال ذخیره...' : 'ذخیره تنظیمات همگام‌سازی'}</span>
+              </button>
+            </div>
+
+            {configToast && (
+              <div
+                className={`p-3 rounded-xl text-xs font-bold border ${
+                  configToast.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-900'
+                }`}
+              >
+                {configToast.text}
+              </div>
+            )}
+          </form>
 
           {/* Sync Queue Table */}
           <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
             <div className="flex items-center justify-between">
               <h4 className="text-xs font-black text-slate-900">صف داده‌های محلی جهت ارسال به سرور ابری:</h4>
               <span className="text-[11px] bg-slate-100 text-slate-700 px-2.5 py-1 rounded-xl font-mono">
-                {syncQueue.length} رکورد در پایگاه محلی
+                {effectiveQueue.length} رکورد در صف
               </span>
             </div>
 
@@ -239,29 +524,37 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
                   <tr>
                     <th className="p-3">نوع رکورد</th>
                     <th className="p-3">شناسه رکورد</th>
-                    <th className="p-3">زمان ثبت در LAN</th>
+                    <th className="p-3">زمان ثبت</th>
                     <th className="p-3">وضعیت همگام‌سازی</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {syncQueue.map((item) => (
-                    <tr key={item.id}>
-                      <td className="p-3 font-bold text-slate-800">{item.recordType}</td>
-                      <td className="p-3 font-mono text-slate-600">{item.recordId}</td>
-                      <td className="p-3 font-mono text-slate-500">{item.createdAt}</td>
-                      <td className="p-3">
-                        <span
-                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                            item.status === 'synced'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-amber-100 text-amber-800'
-                          }`}
-                        >
-                          {item.status === 'synced' ? 'همگام شده با ابر' : 'در صف همگام‌سازی شبانه'}
-                        </span>
+                  {effectiveQueue.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="p-6 text-center text-slate-400">
+                        هیچ رکورد معلقی در صف ارسال ابری قرار ندارد.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    effectiveQueue.map((item) => (
+                      <tr key={item.id}>
+                        <td className="p-3 font-bold text-slate-800">{item.recordType}</td>
+                        <td className="p-3 font-mono text-slate-600">{item.recordId}</td>
+                        <td className="p-3 font-mono text-slate-500">{item.createdAt}</td>
+                        <td className="p-3">
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              item.status === 'synced'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {item.status === 'synced' ? 'ارسال و تایید شده' : 'در انتظار ارسال'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -269,68 +562,97 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
         </div>
       )}
 
-      {/* TAB 2: Owner Cloud Portal View */}
+      {/* TAB 2: Owner Cloud Portal View (Real data + honest connection state) */}
       {activeTab === 'portal_preview' && (
         <div className="space-y-6">
           <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between flex-wrap gap-2">
               <div>
-                <h4 className="text-sm font-black text-slate-900">نمای پورتال سرپرست حیوان (پت‌کارت ابری):</h4>
-                <p className="text-xs text-slate-500">آنچه سرپرست پت پس از همگام‌سازی در موبایل خود مشاهده می‌کند</p>
+                <h4 className="text-sm font-black text-slate-900">نمای پورتال سرپرست حیوان (داده‌های واقعی ثبت‌شده):</h4>
+                <p className="text-xs text-slate-500">نمایش دقیق آخرین رکورد واقعی پرونده و ویزیت بدون مقادیر پیش‌فرض ساختگی</p>
               </div>
-              <span className="bg-emerald-100 text-emerald-800 text-xs font-bold px-3 py-1 rounded-xl">
-                پورتال ابری آنلاین
+              <span
+                className={`text-xs font-bold px-3 py-1 rounded-xl ${
+                  syncStatus?.isOnline
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-rose-100 text-rose-800'
+                }`}
+              >
+                {syncStatus?.isOnline ? 'پورتال ابری متصل است' : 'پورتال ابری متصل نیست (آفلاین)'}
               </span>
             </div>
 
-            <div className="max-w-md mx-auto bg-slate-900 text-white rounded-3xl p-6 shadow-2xl border-4 border-slate-800 space-y-4 font-sans">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-xl bg-emerald-500 text-slate-950 flex items-center justify-center font-bold">
-                    🐾
-                  </div>
-                  <span className="font-bold text-xs">پورتال کلینیک مهرگان</span>
-                </div>
-                <span className="text-[10px] text-slate-400">نسخه ابری سرپرستان</span>
+            {!previewPet ? (
+              <div className="p-8 text-center rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
+                هنوز هیچ پرونده واقعی بیماری در پایگاه‌داده ثبت نشده است تا در پورتال نمایش داده شود.
               </div>
+            ) : (
+              <div className="max-w-md mx-auto bg-slate-900 text-white rounded-3xl p-6 shadow-2xl border-4 border-slate-800 space-y-4 font-sans">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+                  <div className="flex items-center gap-2">
+                    <div className="w-8 h-8 rounded-xl bg-emerald-500 text-slate-950 flex items-center justify-center font-bold">
+                      🐾
+                    </div>
+                    <span className="font-bold text-xs">پورتال کلینیک مهرگان</span>
+                  </div>
+                  <span className="text-[10px] text-slate-400">
+                    {syncStatus?.isOnline ? 'همگام شده' : 'ذخیره محلی'}
+                  </span>
+                </div>
 
-              {/* Pet Card */}
-              <div className="bg-slate-800/80 rounded-2xl p-4 space-y-3 border border-slate-700">
-                <div className="flex items-center gap-3">
-                  <img
-                    src={pets[0]?.photoUrl}
-                    alt=""
-                    className="w-14 h-14 rounded-2xl object-cover border border-slate-600"
-                  />
-                  <div>
-                    <h5 className="font-black text-base text-white">{pets[0]?.name}</h5>
-                    <div className="text-xs text-slate-400">{pets[0]?.species} • {pets[0]?.breed}</div>
-                    <div className="text-[11px] text-emerald-400 font-mono mt-0.5">
-                      میکروچیپ: {pets[0]?.microchipNumber}
+                {/* Pet Card */}
+                <div className="bg-slate-800/80 rounded-2xl p-4 space-y-3 border border-slate-700">
+                  <div className="flex items-center gap-3">
+                    {previewPet.photoUrl ? (
+                      <img
+                        src={previewPet.photoUrl}
+                        alt={previewPet.name}
+                        className="w-14 h-14 rounded-2xl object-cover border border-slate-600"
+                      />
+                    ) : (
+                      <div className="w-14 h-14 rounded-2xl bg-slate-700 flex items-center justify-center text-lg font-black text-slate-300 border border-slate-600">
+                        {previewPet.name?.slice(0, 1) || 'پ'}
+                      </div>
+                    )}
+                    <div>
+                      <h5 className="font-black text-base text-white">{previewPet.name}</h5>
+                      <div className="text-xs text-slate-400">
+                        {previewPet.species} • {previewPet.breed || 'نژاد نامشخص'}
+                      </div>
+                      <div className="text-[11px] text-emerald-400 font-mono mt-0.5">
+                        میکروچیپ: {previewPet.microchipNumber || 'ثبت نشده'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-xs pt-2 border-t border-slate-700">
+                    <div className="bg-slate-900 p-2.5 rounded-xl">
+                      <span className="text-[10px] text-slate-400">واکسن بعدی:</span>
+                      <div className="font-bold text-amber-400 mt-0.5">{previewPet.nextVaccineDate || 'ثبت نشده'}</div>
+                    </div>
+                    <div className="bg-slate-900 p-2.5 rounded-xl">
+                      <span className="text-[10px] text-slate-400">انگل‌تراپی:</span>
+                      <div className="font-bold text-emerald-400 mt-0.5">{previewPet.nextParasiteDate || 'ثبت نشده'}</div>
                     </div>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 text-xs pt-2 border-t border-slate-700">
-                  <div className="bg-slate-900 p-2.5 rounded-xl">
-                    <span className="text-[10px] text-slate-400">واکسن بعدی:</span>
-                    <div className="font-bold text-amber-400 mt-0.5">{pets[0]?.nextVaccineDate}</div>
-                  </div>
-                  <div className="bg-slate-900 p-2.5 rounded-xl">
-                    <span className="text-[10px] text-slate-400">انگل‌تراپی:</span>
-                    <div className="font-bold text-emerald-400 mt-0.5">{pets[0]?.nextParasiteDate}</div>
-                  </div>
+                {/* Recent Visit from real visits array */}
+                <div className="bg-slate-800/50 rounded-2xl p-3 text-xs space-y-1">
+                  <div className="text-slate-400 text-[10px]">آخرین ویزیت ثبت‌شده در پرونده:</div>
+                  {latestVisit ? (
+                    <>
+                      <div className="font-bold text-slate-200">{latestVisit.diagnosis || latestVisit.chiefComplaint}</div>
+                      <div className="text-[10px] text-slate-400">
+                        پزشک معالج: {latestVisit.vetName || 'ثبت نشده'} • تاریخ: {latestVisit.date || 'ثبت نشده'}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="text-[11px] text-slate-400">هنوز ویزیتی برای این بیمار ثبت نشده است.</div>
+                  )}
                 </div>
               </div>
-
-              {/* Recent Visit from Cloud */}
-              <div className="bg-slate-800/50 rounded-2xl p-3 text-xs space-y-1">
-                <div className="text-slate-400 text-[10px]">آخرین نسخه ثبت شده پزشک:</div>
-                <div className="font-bold text-slate-200">معاینه و واکسیناسیون هاری و هفت‌گانه</div>
-                <div className="text-[10px] text-slate-400">پزشک معالج: دکتر کیکاووس کیانی • تاریخ: دیروز</div>
-              </div>
-
-            </div>
+            )}
           </div>
         </div>
       )}
@@ -340,26 +662,35 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
         <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-6">
           <div className="space-y-1">
             <h4 className="text-base font-black text-slate-900">
-              ماژول هوشمند پالایش و انتقال داده‌ها از نرم‌افزارهای قدیمی (Legacy Migration)
+              ماژول پالایش و انتقال داده‌ها از خروجی نرم‌افزارهای قدیمی (Legacy Migration)
             </h4>
             <p className="text-xs text-slate-500">
-              ورودی فایل اکسل / JSON / CSV، رفع رکوردهای تکراری، اعتبارسنجی شماره‌های موبایل (09xxxxxxxxx) و تولید شناسه یکتا
+              محتوای JSON واقعی استخراج‌شده از دیتابیس قدیمی را در کادر زیر وارد کنید تا یکسان‌سازی شماره تماس و حذف تکرارها انجام شود.
             </p>
           </div>
 
           <div className="space-y-3">
             <label className="block text-xs font-bold text-slate-700">
-              اطلاعات خروجی نرم‌افزار قبلی (JSON یا ساختار ستونی):
+              اطلاعات خروجی واقعی نرم‌افزار قبلی (آرایه JSON):
             </label>
             <textarea
               rows={8}
+              dir="ltr"
               value={rawJsonInput}
               onChange={(e) => setRawJsonInput(e.target.value)}
+              placeholder='[{"petName": "...", "species": "سگ", "breed": "...", "owner": "...", "phone": "09..."}]'
               className="w-full bg-slate-900 border border-slate-700 rounded-2xl p-4 font-mono text-xs text-emerald-300 focus:outline-none focus:border-emerald-500"
             />
           </div>
 
-          <div className="flex items-center justify-between">
+          {migrationError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-900 rounded-xl flex items-center gap-2 text-xs font-bold">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{migrationError}</span>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between flex-wrap gap-3">
             <span className="text-xs text-slate-500">
               الگوریتم پالایش: یکسان‌سازی پیش‌شماره‌های ۹۸+ به ۰۹، بررسی تشابه نام پت و سرپرست.
             </span>
@@ -370,14 +701,14 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
               className="bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-black text-xs px-6 py-2.5 rounded-xl flex items-center gap-2 shadow-xs transition-all cursor-pointer"
             >
               {isMigrating ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-              <span>شروع پالایش و تطبیق هوشمند داده‌ها</span>
+              <span>شروع پالایش و تطبیق داده‌ها</span>
             </button>
           </div>
 
           {/* Migration Output Summary */}
           {migrationResult && (
             <div className="p-5 bg-purple-50 border border-purple-200 rounded-2xl space-y-3 animate-fadeIn text-xs">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between flex-wrap gap-2">
                 <div className="flex items-center gap-2 text-purple-950 font-black">
                   <CheckCircle2 className="w-5 h-5 text-purple-600" />
                   <span>{migrationResult.message}</span>
@@ -405,7 +736,7 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-purple-100 font-medium text-slate-800">
-                    {migrationResult.cleansedSample.map((item: any) => (
+                    {(migrationResult.cleansedSample || []).map((item: any) => (
                       <tr key={item.id}>
                         <td className="p-2.5 font-bold text-purple-900">{item.petName}</td>
                         <td className="p-2.5">{item.species} - {item.breed}</td>
@@ -421,7 +752,7 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
               {/* Commit Action Button */}
               <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 border-t border-purple-200/60">
                 <div className="text-[11px] text-purple-900 font-medium">
-                  پس از بررسی و تایید ساختار، پرونده‌های استخراج شده را مستقیماً در پایگاه داده جدید ثبت کنید.
+                  پس از بررسی و تایید ساختار، پرونده‌های استخراج شده را مستقیماً در پایگاه داده ثبت کنید.
                 </div>
                 <button
                   onClick={handleCommitToDatabase}
@@ -439,6 +770,12 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
                   <span>{commitSuccessToast}</span>
                 </div>
               )}
+              {commitErrorToast && (
+                <div className="p-3 bg-rose-100 border border-rose-300 text-rose-900 font-bold rounded-xl flex items-center gap-2 animate-fadeIn text-xs">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{commitErrorToast}</span>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -448,7 +785,6 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
       {activeTab === 'deployment_topology' && (
         <DeploymentTopologySwitcher />
       )}
-
     </div>
   );
 };

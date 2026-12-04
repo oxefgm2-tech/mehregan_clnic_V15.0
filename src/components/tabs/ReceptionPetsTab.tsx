@@ -26,6 +26,7 @@ import {
   ShieldCheck,
   Activity,
   Filter,
+  Camera,
 } from 'lucide-react';
 import {
   Pet,
@@ -39,6 +40,53 @@ import {
 } from '../../types';
 import { DualLayerBiometricOcrModal } from '../DualLayerBiometricOcrModal';
 import { apiClient } from '../../services/apiClient';
+
+function normalizeSearchText(val: string): string {
+  return String(val || '')
+    .trim()
+    .replace(/\u064A/g, 'ی')
+    .replace(/\u0643/g, 'ک')
+    .replace(/\u200c/g, ' ')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function normalizeSpeciesBucket(species?: string, breed?: string): SpeciesType {
+  const s = normalizeSearchText(species || '');
+  const b = normalizeSearchText(breed || '');
+  const combined = `${s} ${b}`;
+  if (!combined.trim()) return 'سایر و اگزاتیک';
+  if (
+    s === 'سگ' ||
+    /\b(dog|canine|puppy)\b/.test(combined) ||
+    /سگ|پودل|پامرانین|شیتزو|ژرمن|هاسکی|گلدن|تریر|چیهواهوا|پیکینیز|روتوایلر|دوبرمن|باکسر|مالتیز|شپرد|بولداگ|دالماسین|اسپیتز/.test(combined)
+  ) {
+    return 'سگ';
+  }
+  if (
+    s === 'گربه' ||
+    /\b(cat|feline|kitten)\b/.test(combined) ||
+    /گربه|پرشین|اسکاتیش|بریتیش|سیامی|هیمالین|رگدال|اسفینکس|دومستیک|dsh|dlh/.test(combined)
+  ) {
+    return 'گربه';
+  }
+  if (
+    s === 'پرنده' ||
+    /\b(bird|avian|parrot)\b/.test(combined) ||
+    /پرنده|طوطی|کاسکو|عروس هلندی|مرغ عشق|قناری|فنچ|کبوتر|کاکادو|ملنگو|شاه طوطی/.test(combined)
+  ) {
+    return 'پرنده';
+  }
+  if (
+    s === 'خرگوش و جوندگان' ||
+    /\b(rabbit|bunny|rodent|hamster|guinea)\b/.test(combined) ||
+    /خرگوش|جونده|همستر|خوکچه|لوپ|چینچیلا/.test(combined)
+  ) {
+    return 'خرگوش و جوندگان';
+  }
+  return 'سایر و اگزاتیک';
+}
 
 interface ReceptionPetsTabProps {
   pets: Pet[];
@@ -80,7 +128,9 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
   const [dualVerifyModalState, setDualVerifyModalState] = useState<{
     open: boolean;
     pet: Pet | null;
-  }>({ open: false, pet: null });
+    enrollOnly?: boolean;
+  }>({ open: false, pet: null, enrollOnly: false });
+  const [drawerPetBioEnrolled, setDrawerPetBioEnrolled] = useState<boolean>(false);
 
   useEffect(() => {
     if (dualAuthPolicy) setLivePolicy(dualAuthPolicy);
@@ -94,6 +144,21 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
       })
       .catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    if (!activePetDrawer?.id) {
+      setDrawerPetBioEnrolled(false);
+      return;
+    }
+    apiClient
+      .getDualVerifyStatus(activePetDrawer.id)
+      .then((res) => {
+        if (res?.success) {
+          setDrawerPetBioEnrolled((res.petTemplates || []).length > 0);
+        }
+      })
+      .catch(() => undefined);
+  }, [activePetDrawer?.id]);
 
   const canUseDualBiometric =
     !userRole ||
@@ -126,7 +191,7 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
     weightKg: 4.5,
     color: 'قهوه‌ای روشن',
     microchipNumber: `98514100${Math.floor(Math.random() * 8999999 + 1000000)}`,
-    photoUrl: 'https://images.unsplash.com/photo-1543466835-00a7907e9de1?w=500&auto=format&fit=crop&q=80',
+    photoUrl: '',
     ownerName: '',
     ownerPhone: '',
     allergies: '',
@@ -139,17 +204,20 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
   );
 
   const filteredPets = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = normalizeSearchText(searchTerm);
+    const activeSpecies = speciesFilter === 'all' ? 'all' : normalizeSpeciesBucket(speciesFilter);
     return pets.filter((pet) => {
       const matchesSearch =
         !q ||
-        pet.name.toLowerCase().includes(q) ||
-        pet.breed.toLowerCase().includes(q) ||
-        pet.ownerName.toLowerCase().includes(q) ||
-        pet.ownerPhone.includes(q) ||
-        pet.microchipNumber.includes(q);
+        normalizeSearchText(pet.name).includes(q) ||
+        normalizeSearchText(pet.breed).includes(q) ||
+        normalizeSearchText(pet.species).includes(q) ||
+        normalizeSearchText(pet.ownerName).includes(q) ||
+        normalizeSearchText(pet.ownerPhone).includes(q) ||
+        normalizeSearchText(pet.microchipNumber).includes(q);
 
-      const matchesSpecies = speciesFilter === 'all' || pet.species === speciesFilter;
+      const petSpecies = normalizeSpeciesBucket(pet.species, pet.breed);
+      const matchesSpecies = activeSpecies === 'all' || petSpecies === activeSpecies;
 
       const isPresent = Boolean(pet.statusInClinic && pet.statusInClinic !== 'not_present');
       const matchesPresence =
@@ -202,6 +270,14 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
       }
     }
   }, [columnsCount, filteredPets.length]);
+
+  // Reset virtual scroll position when filters change to prevent blank virtual viewport
+  useEffect(() => {
+    setScrollTop(0);
+    if (containerRef.current) {
+      containerRef.current.scrollTop = 0;
+    }
+  }, [searchTerm, speciesFilter, presenceFilter]);
 
   const totalRows = Math.ceil(filteredPets.length / columnsCount);
   const totalVirtualHeight = totalRows * rowHeight;
@@ -337,11 +413,12 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
             aria-label="فیلتر بر اساس گونه حیوان"
             className="bg-[#F7F8F3] border border-[#E6E9DF] text-[#2D3A27] text-xs font-bold rounded-2xl px-3 py-2.5 focus:outline-hidden focus:ring-2 focus:ring-[#4A6741] cursor-pointer"
           >
-            <option value="all">تمام گونه‌ها</option>
+            <option value="all">تمام گونه‌ها ({pets.length})</option>
             <option value="سگ">سگ‌ها</option>
             <option value="گربه">گربه‌ها</option>
             <option value="پرنده">پرندگان</option>
             <option value="خرگوش و جوندگان">خرگوش و جوندگان</option>
+            <option value="سایر و اگزاتیک">سایر و اگزاتیک</option>
           </select>
 
           {showDualBiometricUi && (
@@ -427,15 +504,27 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
               <div>
                 {/* Header: Photo, Name, Status */}
                 <div className="flex items-start gap-3.5">
-                  <img
-                    src={pet.photoUrl}
-                    alt={pet.name}
-                    className={`w-16 h-16 rounded-2xl object-cover shrink-0 shadow-xs ${
-                      isDemoPet
-                        ? 'grayscale-[75%] border border-stone-300 opacity-80 bg-stone-200'
-                        : 'border border-[#E6E9DF]'
-                    }`}
-                  />
+                  {pet.photoUrl ? (
+                    <img
+                      src={pet.photoUrl}
+                      alt={pet.name}
+                      className={`w-16 h-16 rounded-2xl object-cover shrink-0 shadow-xs ${
+                        isDemoPet
+                          ? 'grayscale-[75%] border border-stone-300 opacity-80 bg-stone-200'
+                          : 'border border-[#E6E9DF]'
+                      }`}
+                    />
+                  ) : (
+                    <div
+                      className={`w-16 h-16 rounded-2xl shrink-0 flex items-center justify-center font-black text-lg border ${
+                        isDemoPet
+                          ? 'bg-stone-200 border-stone-300 text-stone-600'
+                          : 'bg-[#F2F5EE] border-[#D0DAC7] text-[#4A6741]'
+                      }`}
+                    >
+                      {pet.name ? pet.name.slice(0, 1) : <PawPrint className="w-6 h-6" />}
+                    </div>
+                  )}
                   <div className="flex-1 min-w-0">
                     <div className="flex flex-wrap items-center justify-between gap-1">
                       <div className="flex items-center gap-1.5 truncate">
@@ -774,7 +863,7 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
                     'مشکلات گوارشی یا استفراغ',
                     'مشکلات پوستی، خارش یا گوش',
                     'پانسمان و تزریقات درمانی',
-                    'جراحی و بیهوشی',
+                    'جراحی و مراقبت ویژه',
                     'کوتاهی، شستشو و گرومینگ',
                   ].map((r) => (
                     <button
@@ -861,7 +950,7 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
                   <input
                     type="text"
                     required
-                    value={formData.name}
+                    value={formData.name ?? ''}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                     placeholder="مثال: لوسی، میلو، هیرو"
                     className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] focus:outline-hidden focus:ring-2 focus:ring-[#4A6741] font-medium"
@@ -871,7 +960,7 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
                 <div>
                   <label className="block font-bold text-[#2D3A27] mb-1">گونه حیوان *</label>
                   <select
-                    value={formData.species}
+                    value={formData.species ?? 'سگ'}
                     onChange={(e) => setFormData({ ...formData, species: e.target.value as SpeciesType })}
                     className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] focus:outline-hidden focus:ring-2 focus:ring-[#4A6741] font-medium cursor-pointer"
                   >
@@ -890,7 +979,7 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
                   <input
                     type="text"
                     required
-                    value={formData.breed}
+                    value={formData.breed ?? ''}
                     onChange={(e) => setFormData({ ...formData, breed: e.target.value })}
                     placeholder="مثال: پامرانین، پرشین، شیتزو"
                     className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] focus:outline-hidden focus:ring-2 focus:ring-[#4A6741]"
@@ -900,7 +989,7 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
                 <div>
                   <label className="block font-bold text-[#2D3A27] mb-1">جنسیت</label>
                   <select
-                    value={formData.gender}
+                    value={formData.gender ?? 'نر'}
                     onChange={(e) => setFormData({ ...formData, gender: e.target.value as GenderType })}
                     className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] focus:outline-hidden focus:ring-2 focus:ring-[#4A6741] cursor-pointer"
                   >
@@ -918,7 +1007,7 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
                   <input
                     type="number"
                     step="0.1"
-                    value={formData.weightKg}
+                    value={formData.weightKg ?? 0}
                     onChange={(e) => setFormData({ ...formData, weightKg: Number(e.target.value) })}
                     className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] focus:outline-hidden focus:ring-2 focus:ring-[#4A6741] font-mono"
                   />
@@ -928,7 +1017,7 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
                   <label className="block font-bold text-[#2D3A27] mb-1">سن تقریبی</label>
                   <input
                     type="text"
-                    value={formData.ageText}
+                    value={formData.ageText ?? ''}
                     onChange={(e) => setFormData({ ...formData, ageText: e.target.value })}
                     placeholder="مثلاً: ۲ سال"
                     className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] focus:outline-hidden focus:ring-2 focus:ring-[#4A6741]"
@@ -939,7 +1028,7 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
                   <label className="block font-bold text-[#2D3A27] mb-1">رنگ و علائم</label>
                   <input
                     type="text"
-                    value={formData.color}
+                    value={formData.color ?? ''}
                     onChange={(e) => setFormData({ ...formData, color: e.target.value })}
                     placeholder="مثال: کرم نسکافه‌ای"
                     className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] focus:outline-hidden focus:ring-2 focus:ring-[#4A6741]"
@@ -951,7 +1040,7 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
                 <label className="block font-bold text-[#2D3A27] mb-1">شماره میکروچیپ (۱۵ رقمی)</label>
                 <input
                   type="text"
-                  value={formData.microchipNumber}
+                  value={formData.microchipNumber ?? ''}
                   onChange={(e) => setFormData({ ...formData, microchipNumber: e.target.value })}
                   className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] focus:outline-hidden focus:ring-2 focus:ring-[#4A6741] font-mono font-bold"
                 />
@@ -966,7 +1055,7 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
                     <input
                       type="text"
                       required
-                      value={formData.ownerName}
+                      value={formData.ownerName ?? ''}
                       onChange={(e) => setFormData({ ...formData, ownerName: e.target.value })}
                       placeholder="مثال: آرش علیزاده"
                       className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] focus:outline-hidden focus:ring-2 focus:ring-[#4A6741] font-medium"
@@ -978,7 +1067,7 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
                     <input
                       type="tel"
                       required
-                      value={formData.ownerPhone}
+                      value={formData.ownerPhone ?? ''}
                       onChange={(e) => setFormData({ ...formData, ownerPhone: e.target.value })}
                       placeholder="۰۹۱۲۳۴۵۶۷۸۹"
                       className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] focus:outline-hidden focus:ring-2 focus:ring-[#4A6741] font-mono text-left font-bold"
@@ -993,7 +1082,7 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
                   <label className="block font-bold text-[#2D3A27] mb-1">حساسیت‌ها یا هشدارها (با کاما جدا کنید)</label>
                   <input
                     type="text"
-                    value={formData.allergies}
+                    value={formData.allergies ?? ''}
                     onChange={(e) => setFormData({ ...formData, allergies: e.target.value })}
                     placeholder="مثال: پنی‌سیلین، غذای دریایی"
                     className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] focus:outline-hidden focus:ring-2 focus:ring-[#4A6741]"
@@ -1004,7 +1093,7 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
                   <label className="block font-bold text-[#2D3A27] mb-1">یادداشت اولیه پذیرش</label>
                   <textarea
                     rows={2}
-                    value={formData.notes}
+                    value={formData.notes ?? ''}
                     onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
                     placeholder="توضیحات در مورد رفتار حیوان، سابقه واکسیناسیون یا دلیل اولیه مراجعه..."
                     className="w-full bg-[#F7F8F3] border border-[#E6E9DF] rounded-xl px-3 py-2 text-[#2D3A27] focus:outline-hidden focus:ring-2 focus:ring-[#4A6741]"
@@ -1042,11 +1131,17 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
               {/* Drawer Header */}
               <div className="p-5 border-b border-[#E6E9DF] flex items-center justify-between bg-[#F7F8F3]">
                 <div className="flex items-center gap-3">
-                  <img
-                    src={activePetDrawer.photoUrl}
-                    alt={activePetDrawer.name}
-                    className="w-12 h-12 rounded-2xl object-cover border border-[#E6E9DF]"
-                  />
+                  {activePetDrawer.photoUrl ? (
+                    <img
+                      src={activePetDrawer.photoUrl}
+                      alt={activePetDrawer.name}
+                      className="w-12 h-12 rounded-2xl object-cover border border-[#E6E9DF]"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-2xl bg-[#E8EFE2] text-[#4A6741] border border-[#D0DAC7] flex items-center justify-center font-black text-base">
+                      {activePetDrawer.name ? activePetDrawer.name.slice(0, 1) : <PawPrint className="w-5 h-5" />}
+                    </div>
+                  )}
                   <div>
                     <h3 className="text-base font-black text-[#2D3A27]">{activePetDrawer.name}</h3>
                     <p className="text-xs text-[#5C7457]">
@@ -1113,6 +1208,48 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
                     {activePetDrawer.microchipNumber}
                   </div>
                 </div>
+
+                {/* Pet Profile Biometric Enrollment Card */}
+                {canUseDualBiometric && (
+                  <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5 font-black text-[#2D3A27]">
+                        <Camera className="w-4 h-4 text-[#4A6741]" />
+                        <span>معرفی و اسکن پارامترهای بیومتریک پت</span>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          drawerPetBioEnrolled
+                            ? 'bg-emerald-700 text-white'
+                            : 'bg-amber-100 text-amber-900 border border-amber-200'
+                        }`}
+                      >
+                        {drawerPetBioEnrolled ? 'ثبت‌شده ✓' : 'هنوز اسکن نشده'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#5C7457] leading-relaxed">
+                      اسکن نقش بینی (سگ) یا چهره و پوزه (گربه) در پروفایل بیمار جهت شناسایی دقیق در مراجعات بعدی و فعال‌سازی ورود بیومتریک آتی.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDualVerifyModalState({
+                          open: true,
+                          pet: activePetDrawer,
+                          enrollOnly: true,
+                        })
+                      }
+                      className="w-full py-2 px-3 rounded-xl bg-[#4A6741] hover:bg-[#3A5332] text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>
+                        {drawerPetBioEnrolled
+                          ? 'اسکن مجدد و به‌روزرسانی الگوی بیومتریک'
+                          : 'اسکن و معرفی الگوی بیومتریک پت'}
+                      </span>
+                    </button>
+                  </div>
+                )}
 
                 {/* Health & Vaccine Schedule */}
                 <div className="space-y-2">
@@ -1209,11 +1346,13 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
       {/* Dual-Layer Biometric + OCR Modal */}
       <DualLayerBiometricOcrModal
         isOpen={dualVerifyModalState.open}
-        onClose={() => setDualVerifyModalState({ open: false, pet: null })}
+        onClose={() => setDualVerifyModalState({ open: false, pet: null, enrollOnly: false })}
         workflow="reception_checkin"
         targetPet={dualVerifyModalState.pet}
         policy={livePolicy}
         canEnrollBiometric={canUseDualBiometric}
+        enrollOnly={Boolean(dualVerifyModalState.enrollOnly)}
+        onEnrolled={() => setDrawerPetBioEnrolled(true)}
         onVerifiedMatch={(result) => {
           const matchedId = result.matchedPet?.petId || dualVerifyModalState.pet?.id;
           if (matchedId) {
@@ -1226,7 +1365,7 @@ export const ReceptionPetsTab: React.FC<ReceptionPetsTabProps> = ({
               });
             }
           }
-          setDualVerifyModalState({ open: false, pet: null });
+          setDualVerifyModalState({ open: false, pet: null, enrollOnly: false });
         }}
       />
     </div>

@@ -66,6 +66,29 @@ begin
     cmbBackendMode.ItemIndex := 0;
   end;
   cmbAuthRoute.ItemIndex := 0;
+
+  if not FConfig.EnableBiometricLogin then
+  begin
+    lblRoleRoute.Visible := False;
+    cmbAuthRoute.Visible := False;
+    btnLivenessChallenge.Visible := False;
+    lblChallengeBox.Visible := False;
+    lblPassword.Caption := 'رمز عبور:';
+
+    // Compact vertical layout cleanly for password login
+    lblUsername.Top := 24;
+    edtUsername.Top := 20;
+    lblPassword.Top := 68;
+    edtPassword.Top := 64;
+    lblBackendUrl.Top := 114;
+    edtBackendUrl.Top := 110;
+    cmbBackendMode.Top := 110;
+    btnTestBackend.Top := 156;
+    btnLogin.Top := 156;
+    lblStatus.Top := 208;
+    pnlCard.Height := 272;
+    ClientHeight := 392;
+  end;
 end;
 
 procedure TfrmLogin.FormDestroy(Sender: TObject);

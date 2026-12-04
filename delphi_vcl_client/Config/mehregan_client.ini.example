@@ -10,6 +10,10 @@ DataSnapPrefix=/datasnap/rest/TServerMethods1
 ConnectTimeoutMs=6000
 ResponseTimeoutMs=15000
 
+[Auth]
+; تا زمان تکمیل اسکن بیومتریک کاربران و پت‌ها در پروفایل‌ها، مسیر ورود بیومتریک در فرم ورود مخفی است (0=مخفی، 1=فعال)
+EnableBiometricLogin=0
+
 [Endpoints]
 ; نگاشت مسیرها برای سازگاری کامل با بک‌اند دلفی موجود شما
 HealthPath=/api/health

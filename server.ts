@@ -49,6 +49,12 @@ import {
   getOutboxLogs,
   mehreganSmsEngine,
 } from './src/services/smsService.ts';
+import {
+  SEED_SHOP_PRODUCTS,
+  SEED_SHOP_REVIEWS,
+  SEED_PET_GUIDES,
+  DEFAULT_SELLER_EMAIL,
+} from './src/data/commerceSeeds.ts';
 
 // ----------------------------------------------------
 // Live Child Engine Instances (Extending Cross-Project Mother Classes)
@@ -805,11 +811,56 @@ interface PersistentClinicStore {
   parsianInvoices?: any[];
   telephonyCalls?: any[];
   telephonyIvrConfig?: any;
+  telephonyDaemonStatus?: {
+    online: boolean;
+    lastHeartbeatAt?: string | null;
+    hostName?: string | null;
+    platform?: string | null;
+    modems?: any[];
+    lastError?: string | null;
+  };
+  cloudSyncConfig?: {
+    targetUrl: string;
+    apiKey?: string;
+    autoSyncEnabled: boolean;
+    lastSyncTime?: string | null;
+    lastSyncStatus?: 'never' | 'success' | 'error';
+    lastError?: string | null;
+    lastSyncedCount?: number;
+  };
+  baleBotConfig?: {
+    botToken?: string;
+    botUsername?: string | null;
+    botDisplayName?: string | null;
+    mode: 'off' | 'polling' | 'webhook';
+    webhookUrl?: string;
+    webhookSecret?: string;
+    verifiedOnline: boolean;
+    lastCheckedAt?: string | null;
+    lastError?: string | null;
+    lastUpdateId?: number;
+  };
+  dvrConfig?: {
+    enabled: boolean;
+    protocol: string;
+    serverIp: string;
+    port: number;
+    channels: any[];
+  };
   chatRooms?: any[];
   chatMessages?: any[];
   legacyDbConfig?: any;
   radiographyCases?: any[];
   radiographyConfig?: any;
+  shopSeedInitialized?: boolean;
+  commerceLocalizationVersion?: number;
+  shopProducts?: any[];
+  shopCartItems?: any[];
+  shopOrders?: any[];
+  shopReviews?: any[];
+  shopWishlist?: any[];
+  petGuides?: any[];
+  savedGuides?: any[];
 }
 
 const defaultClinicStore: PersistentClinicStore = {
@@ -841,6 +892,47 @@ const defaultClinicStore: PersistentClinicStore = {
     destinationPath: process.env.RADIOGRAPHY_DIR || '/var/www/vetclinic/data/radiography/incoming',
     checkIntervalSec: 30,
   },
+  cloudSyncConfig: {
+    targetUrl: (process.env.CLOUD_SYNC_ENDPOINT || '').trim(),
+    apiKey: (process.env.CLOUD_SYNC_API_KEY || '').trim(),
+    autoSyncEnabled: false,
+    lastSyncTime: null,
+    lastSyncStatus: 'never',
+    lastError: null,
+    lastSyncedCount: 0,
+  },
+  baleBotConfig: {
+    botToken: (process.env.BALE_BOT_TOKEN || '').trim(),
+    botUsername: null,
+    botDisplayName: null,
+    mode: ((process.env.BALE_BOT_MODE || 'off').trim().toLowerCase() as 'off' | 'polling' | 'webhook'),
+    webhookUrl: '',
+    webhookSecret: (process.env.BALE_WEBHOOK_SECRET || '').trim(),
+    verifiedOnline: false,
+    lastCheckedAt: null,
+    lastError: null,
+    lastUpdateId: 0,
+  },
+  dvrConfig: {
+    enabled: false,
+    protocol: 'RTSP',
+    serverIp: process.env.DVR_SERVER_IP || '',
+    port: Number(process.env.DVR_PORT) || 554,
+    channels: [
+      { id: 'cam-1', name: 'دوربین ورودی و لابی کلینیک', rtspUrl: '', status: 'offline', location: 'لابی پذیرش' },
+      { id: 'cam-2', name: 'اتاق معاینه ۱', rtspUrl: '', status: 'offline', location: 'اتاق معاینه' },
+      { id: 'cam-3', name: 'اتاق عمل و جراحی', rtspUrl: '', status: 'offline', location: 'اتاق عمل' },
+      { id: 'cam-4', name: 'بخش پانسیون و بستری', rtspUrl: '', status: 'offline', location: 'پانسیون' },
+    ],
+  },
+  telephonyDaemonStatus: {
+    online: false,
+    lastHeartbeatAt: null,
+    hostName: null,
+    platform: null,
+    modems: [],
+    lastError: 'سرویس سخت‌افزاری مخابرات و مودم صوتی متصل نیست.',
+  },
   legacyDbConfig: {
     connectionString: 'Provider=SQLOLEDB.1;Persist Security Info=False;User ID=sa;Initial Catalog=dam2000;Data Source=192.168.137.22;|Provider=SQLOLEDB.1;Persist Security Info=False;User ID=sa;Initial Catalog=Parsian1405;Data Source=192.168.137.22;',
     host: '192.168.137.22',
@@ -848,9 +940,9 @@ const defaultClinicStore: PersistentClinicStore = {
     damCatalog: 'dam2000',
     parsianCatalog: 'Parsian1405',
     lastTestStatus: {
-      dam2000: 'connected',
-      parsian1405: 'connected',
-      timestamp: new Date().toISOString(),
+      dam2000: 'unverified',
+      parsian1405: 'unverified',
+      timestamp: null,
     },
   },
   clinics: [
@@ -937,6 +1029,15 @@ const defaultClinicStore: PersistentClinicStore = {
   notifications: [],
   chatRooms: [],
   chatMessages: [],
+  shopSeedInitialized: false,
+  commerceLocalizationVersion: 0,
+  shopProducts: [],
+  shopCartItems: [],
+  shopOrders: [],
+  shopReviews: [],
+  shopWishlist: [],
+  petGuides: [],
+  savedGuides: [],
 };
 
 let store: PersistentClinicStore = { ...defaultClinicStore };
@@ -1128,6 +1229,7 @@ async function initializePostgresStore(): Promise<void> {
       for (const key of arrayKeys) {
         if (!Array.isArray(store[key])) (store[key] as any[]) = [];
       }
+      ensureCommerceSeedInitialized();
       console.log('[POSTGRES] Loaded clinic store from PostgreSQL.');
     } else {
       queuePostgresStoreSave();
@@ -1264,13 +1366,140 @@ if (fs.existsSync(CLINIC_STORE_FILE)) {
 const arrayKeys: (keyof PersistentClinicStore)[] = [
   'patients', 'owners', 'visits', 'vaccinations', 'appointments', 'queues', 'invoices',
   'boarding', 'attendance', 'products', 'productMovements', 'accountingDocuments', 'suppliers', 'loyaltyMembers',
-  'surgerySessions', 'groomingStyles', 'groomingPortfolio', 'syncQueue', 'notifications', 'parsianInvoices'
+  'surgerySessions', 'groomingStyles', 'groomingPortfolio', 'syncQueue', 'notifications', 'parsianInvoices',
+  'shopProducts', 'shopCartItems', 'shopOrders', 'shopReviews', 'shopWishlist', 'petGuides', 'savedGuides'
 ];
 for (const key of arrayKeys) {
   if (!Array.isArray(store[key])) {
     (store[key] as any[]) = [];
   }
 }
+
+// Sanitize any leftover sample demo telephony calls or anesthesia strings in existing store files
+{
+  let storeSanitized = false;
+  if (Array.isArray(store.telephonyCalls)) {
+    const sampleIds = new Set(['call-101', 'call-102', 'call-103', 'call-104']);
+    const cleanedCalls = store.telephonyCalls.filter((c: any) => !sampleIds.has(String(c?.id || '')));
+    if (cleanedCalls.length !== store.telephonyCalls.length) {
+      store.telephonyCalls = cleanedCalls;
+      storeSanitized = true;
+    }
+  }
+  if (Array.isArray(store.chatRooms)) {
+    store.chatRooms = store.chatRooms.map((r: any) => {
+      if (r?.id === 'room-surgery' && (String(r.name || '').includes('بیهوشی') || String(r.description || '').includes('بیهوشی'))) {
+        storeSanitized = true;
+        return {
+          ...r,
+          name: 'تیم جراحی، پایش و اتاق عمل',
+          description: 'ارتباط مستقیم جراحان، پرستاران اتاق عمل و اعلام آمادگی اتاق عمل',
+        };
+      }
+      return r;
+    });
+  }
+  if (!store.cloudSyncConfig) {
+    store.cloudSyncConfig = { ...defaultClinicStore.cloudSyncConfig! };
+    storeSanitized = true;
+  }
+  if (!store.baleBotConfig) {
+    store.baleBotConfig = { ...defaultClinicStore.baleBotConfig! };
+    storeSanitized = true;
+  }
+  if (!store.dvrConfig) {
+    store.dvrConfig = { ...defaultClinicStore.dvrConfig! };
+    storeSanitized = true;
+  } else if (Array.isArray(store.dvrConfig.channels)) {
+    store.dvrConfig.channels = store.dvrConfig.channels.map((ch: any) =>
+      String(ch?.name || '').includes('بیهوشی')
+        ? { ...ch, name: String(ch.name).replace(/و\s*بیهوشی/g, 'و جراحی').replace(/بیهوشی/g, 'جراحی') }
+        : ch
+    );
+  }
+  if (storeSanitized) {
+    saveStore();
+  }
+}
+
+function ensureCommerceSeedInitialized() {
+  for (const key of ['shopProducts', 'shopCartItems', 'shopOrders', 'shopReviews', 'shopWishlist', 'petGuides', 'savedGuides'] as const) {
+    if (!Array.isArray(store[key])) (store[key] as any[]) = [];
+  }
+  let changed = false;
+  if (!store.shopSeedInitialized) {
+    if ((store.shopProducts || []).length === 0) {
+      store.shopProducts = SEED_SHOP_PRODUCTS.map((p) => ({ ...p }));
+    }
+    if ((store.shopReviews || []).length === 0) {
+      store.shopReviews = SEED_SHOP_REVIEWS.map((r) => ({ ...r }));
+    }
+    if ((store.petGuides || []).length === 0) {
+      store.petGuides = SEED_PET_GUIDES.map((g) => ({ ...g }));
+    }
+    store.shopSeedInitialized = true;
+    store.commerceLocalizationVersion = 2;
+    changed = true;
+  } else if ((store.commerceLocalizationVersion || 0) < 2) {
+    const prodSeedMap = new Map(SEED_SHOP_PRODUCTS.map((p) => [p.id, p]));
+    const existingProdIds = new Set((store.shopProducts || []).map((p) => p.id));
+    store.shopProducts = (store.shopProducts || []).map((p) => {
+      const seed = prodSeedMap.get(p.id);
+      if (!seed) return p;
+      return {
+        ...p,
+        name: seed.name,
+        description: seed.description,
+        seller_name: seed.seller_name,
+      };
+    });
+    for (const seed of SEED_SHOP_PRODUCTS) {
+      if (!existingProdIds.has(seed.id)) {
+        store.shopProducts!.push({ ...seed });
+      }
+    }
+
+    const revSeedMap = new Map(SEED_SHOP_REVIEWS.map((r) => [r.id, r]));
+    store.shopReviews = (store.shopReviews || []).map((r) => {
+      const seed = revSeedMap.get(r.id);
+      if (!seed) return r;
+      return {
+        ...r,
+        reviewer_name: seed.reviewer_name,
+        title: seed.title,
+        comment: seed.comment,
+        seller_response: seed.seller_response ?? r.seller_response,
+      };
+    });
+
+    const guideSeedMap = new Map(SEED_PET_GUIDES.map((g) => [g.id, g]));
+    const existingGuideIds = new Set((store.petGuides || []).map((g) => g.id));
+    store.petGuides = (store.petGuides || []).map((g) => {
+      const seed = guideSeedMap.get(g.id);
+      if (!seed) return g;
+      return {
+        ...g,
+        title: seed.title,
+        excerpt: seed.excerpt,
+        content: seed.content,
+        tags: seed.tags,
+        author_name: seed.author_name,
+      };
+    });
+    for (const seed of SEED_PET_GUIDES) {
+      if (!existingGuideIds.has(seed.id)) {
+        store.petGuides!.push({ ...seed });
+      }
+    }
+
+    store.commerceLocalizationVersion = 2;
+    changed = true;
+  }
+  if (changed) {
+    saveStore();
+  }
+}
+ensureCommerceSeedInitialized();
 
 // Standard Uniform Response Structure
 function uniformResponse<T = any>(
@@ -1299,18 +1528,6 @@ function uniformResponse<T = any>(
 let db = {
   syncQueue: store.syncQueue,
   migrationLogs: [] as any[],
-  dvrSettings: {
-    enabled: true,
-    protocol: 'RTSP',
-    serverIp: '192.168.1.120',
-    port: 554,
-    channels: [
-      { id: 'cam-1', name: 'دوربین ورودی و لابی کلینیک', rtspUrl: 'rtsp://admin:vet12345@192.168.1.120:554/ch1/main', status: 'online', location: 'لابی پذیرش' },
-      { id: 'cam-2', name: 'اتاق معاینه ۱ (دکتر امینی)', rtspUrl: 'rtsp://admin:vet12345@192.168.1.120:554/ch2/main', status: 'online', location: 'اتاق معاینه' },
-      { id: 'cam-3', name: 'اتاق جراحی و بیهوشی', rtspUrl: 'rtsp://admin:vet12345@192.168.1.120:554/ch3/main', status: 'online', location: 'اتاق عمل' },
-      { id: 'cam-4', name: 'بخش پانسیون و بستری VIP', rtspUrl: 'rtsp://admin:vet12345@192.168.1.120:554/ch4/main', status: 'online', location: 'پانسیون' },
-    ],
-  },
 };
 
 // ----------------------------------------------------
@@ -1552,42 +1769,210 @@ app.post('/api/system/test-connectivity', async (req: Request, res: Response) =>
   }
 });
 
-// Real LAN IP Detection & Network Status
-function detectLanNetworkDetails() {
+// Real Host & LAN IP Detection & Network Status
+const hostDnsCache = new Map<string, { ip: string; expiresAt: number }>();
+
+function isPrivateRfc1918Ipv4(ip: string): boolean {
+  return (
+    ip.startsWith('192.168.') ||
+    ip.startsWith('10.') ||
+    /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(ip)
+  );
+}
+
+function isLinkLocalIpv4(ip: string): boolean {
+  return ip.startsWith('169.254.');
+}
+
+function extractRequestHostname(req?: Request): string {
+  if (!req) return '';
+  const forwarded = req.headers['x-forwarded-host'];
+  const rawHost = Array.isArray(forwarded)
+    ? forwarded[0]
+    : (typeof forwarded === 'string' && forwarded.split(',')[0]) || req.headers.host || '';
+  const trimmed = String(rawHost).trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('[')) {
+    const endIdx = trimmed.indexOf(']');
+    return endIdx > 1 ? trimmed.slice(1, endIdx) : trimmed;
+  }
+  return trimmed.split(':')[0].trim();
+}
+
+function isDomainHostname(hostname: string): boolean {
+  if (!hostname) return false;
+  const lower = hostname.toLowerCase();
+  if (lower === 'localhost' || lower === 'localhost.localdomain') return false;
+  if (net.isIP(hostname) !== 0) return false;
+  return hostname.includes('.');
+}
+
+async function resolveHostnameIpv4Cached(hostname: string): Promise<string | null> {
+  if (!isDomainHostname(hostname)) return null;
+  const cached = hostDnsCache.get(hostname);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.ip;
+  }
+  try {
+    const lookupPromise = dns.promises.lookup(hostname, { family: 4 });
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('DNS_TIMEOUT')), 1200)
+    );
+    const result = await Promise.race([lookupPromise, timeoutPromise]);
+    if (result?.address && net.isIPv4(result.address)) {
+      hostDnsCache.set(hostname, {
+        ip: result.address,
+        expiresAt: Date.now() + 5 * 60 * 1000,
+      });
+      return result.address;
+    }
+  } catch {
+    // Ignore transient DNS lookup failures
+  }
+  return null;
+}
+
+async function detectLanNetworkDetails(req?: Request) {
   const interfaces = os.networkInterfaces();
-  const detectedIps: { name: string; ip: string; netmask: string }[] = [];
-  
+  const detectedIps: {
+    name: string;
+    ip: string;
+    netmask: string;
+    cidr: string | null;
+    isPrivate: boolean;
+    isLinkLocal: boolean;
+  }[] = [];
+
   for (const name of Object.keys(interfaces)) {
-    for (const net of interfaces[name] || []) {
-      if (net.family === 'IPv4' && !net.internal) {
+    for (const netIf of interfaces[name] || []) {
+      if (netIf.family === 'IPv4' && !netIf.internal) {
         detectedIps.push({
           name,
-          ip: net.address,
-          netmask: net.netmask,
+          ip: netIf.address,
+          netmask: netIf.netmask,
+          cidr: netIf.cidr || null,
+          isPrivate: isPrivateRfc1918Ipv4(netIf.address),
+          isLinkLocal: isLinkLocalIpv4(netIf.address),
         });
       }
     }
   }
 
-  // Find real local LAN IPv4 (192.168.x.x, 10.x.x.x, 172.16-31.x.x)
-  const lanCandidate = detectedIps.find((item) => 
-    item.ip.startsWith('192.168.') || 
-    item.ip.startsWith('10.') || 
-    /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(item.ip)
-  );
+  const lanCandidate = detectedIps.find((item) => item.isPrivate && !item.isLinkLocal) || null;
+  const publicInterfaceCandidate =
+    detectedIps.find((item) => !item.isPrivate && !item.isLinkLocal && !item.ip.startsWith('127.')) || null;
+  const linkLocalCandidate =
+    detectedIps.find(
+      (item) => item.isLinkLocal && item.ip !== '169.254.169.254' && item.ip !== '169.254.169.1'
+    ) ||
+    detectedIps[0] ||
+    null;
 
-  const realLanIp = lanCandidate ? lanCandidate.ip : (deploymentConfig.serverIp || '192.168.1.50');
-  const isRealLocalLan = Boolean(lanCandidate);
+  const requestHostname = extractRequestHostname(req);
+  const appUrlHostname = (() => {
+    try {
+      return process.env.APP_URL ? new URL(process.env.APP_URL).hostname : '';
+    } catch {
+      return '';
+    }
+  })();
+
+  const socketLocalIpRaw = (req?.socket?.localAddress || '').replace(/^::ffff:/, '').trim();
+  const socketLocalIp =
+    socketLocalIpRaw && socketLocalIpRaw !== '::1' && !socketLocalIpRaw.startsWith('127.')
+      ? socketLocalIpRaw
+      : '';
+
+  let realHostIp: string | null = null;
+  let ipSource:
+    | 'lan_interface'
+    | 'public_interface'
+    | 'host_dns'
+    | 'socket_local'
+    | 'link_local_interface'
+    | 'loopback' = 'loopback';
+
+  if (publicInterfaceCandidate) {
+    realHostIp = publicInterfaceCandidate.ip;
+    ipSource = 'public_interface';
+  } else if (isDomainHostname(requestHostname)) {
+    const dnsIp = await resolveHostnameIpv4Cached(requestHostname);
+    if (dnsIp) {
+      realHostIp = dnsIp;
+      ipSource = 'host_dns';
+    }
+  }
+
+  if (!realHostIp && lanCandidate) {
+    realHostIp = lanCandidate.ip;
+    ipSource = 'lan_interface';
+  }
+
+  if (!realHostIp && isDomainHostname(appUrlHostname)) {
+    const dnsIp = await resolveHostnameIpv4Cached(appUrlHostname);
+    if (dnsIp) {
+      realHostIp = dnsIp;
+      ipSource = 'host_dns';
+    }
+  }
+
+  if (!realHostIp) {
+    if (socketLocalIp) {
+      realHostIp = socketLocalIp;
+      ipSource = 'socket_local';
+    } else if (linkLocalCandidate) {
+      realHostIp = linkLocalCandidate.ip;
+      ipSource = 'link_local_interface';
+    } else {
+      realHostIp = '127.0.0.1';
+      ipSource = 'loopback';
+    }
+  }
+
+  const realLanIp = lanCandidate ? lanCandidate.ip : null;
+  const isRealLocalLan = ipSource === 'lan_interface';
+  const effectivePort = deploymentConfig.port || Number(process.env.PORT) || 3000;
+  const protoHeader = req?.headers['x-forwarded-proto'];
+  const protocol =
+    (Array.isArray(protoHeader) ? protoHeader[0] : protoHeader?.split(',')[0]?.trim()) ||
+    req?.protocol ||
+    'http';
+  const rawForwardedHost = req?.headers['x-forwarded-host'];
+  const headerHost =
+    (Array.isArray(rawForwardedHost)
+      ? rawForwardedHost[0]
+      : typeof rawForwardedHost === 'string'
+        ? rawForwardedHost.split(',')[0].trim()
+        : '') ||
+    req?.headers.host ||
+    '';
+
+  const accessUrl = isRealLocalLan
+    ? `http://${realHostIp}:${effectivePort}`
+    : headerHost && isDomainHostname(extractRequestHostname(req))
+      ? `${protocol}://${headerHost}`
+      : process.env.APP_URL || `http://${realHostIp}:${effectivePort}`;
+
+  const statusText = isRealLocalLan
+    ? `LAN فعال (${realHostIp})`
+    : `آی‌پی میزبان (${realHostIp})`;
 
   return {
+    realHostIp,
     realLanIp,
     isRealLocalLan,
-    configuredIp: deploymentConfig.serverIp || '192.168.1.50',
-    port: deploymentConfig.port || 3000,
+    ipSource,
+    hostname: os.hostname(),
+    requestHost: headerHost || null,
+    accessUrl,
+    configuredIp: deploymentConfig.serverIp || null,
+    port: effectivePort,
     detectedInterfaces: detectedIps,
     mode: deploymentConfig.mode,
-    activeInterface: deploymentConfig.activeInterface,
-    statusText: `LAN فعال (${realLanIp})`,
+    activeInterface: isRealLocalLan
+      ? `LAN (${realHostIp}:${effectivePort})`
+      : `${ipSource === 'host_dns' || ipSource === 'public_interface' ? 'Host' : 'NIC'} (${realHostIp})`,
+    statusText,
   };
 }
 
@@ -1603,8 +1988,8 @@ let entranceCameraConfig = {
   updatedAt: new Date().toISOString(),
 };
 
-app.get('/api/system/network-status', (req: Request, res: Response) => {
-  const details = detectLanNetworkDetails();
+app.get('/api/system/network-status', async (req: Request, res: Response) => {
+  const details = await detectLanNetworkDetails(req);
   res.json({
     success: true,
     ...details,
@@ -1654,18 +2039,152 @@ app.post('/api/system/entrance-camera', (req: Request, res: Response) => {
   });
 });
 
+// Species normalization helper for accurate multi-variant filtering (Persian/English/Arabic letters)
+function normalizeClinicString(val: any): string {
+  return String(val || '')
+    .trim()
+    .replace(/\u200c/g, ' ')
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function normalizeSpeciesCategory(rawSpecies?: any, rawBreed?: any): string {
+  const s = normalizeClinicString(rawSpecies);
+  const b = normalizeClinicString(rawBreed);
+  const combined = `${s} ${b}`;
+
+  if (
+    s === 'سگ' || s === 'dog' || s === 'canine' ||
+    /\b(dog|canine|pug|pomeranian|husky|poodle|shih tzu|german|retriever)\b/.test(combined) ||
+    /(سگ|پامرانین|شیتزو|ژرمن|پاگ|پودل|گلدن|هاسکی|تریر|چیهواوا|رتریور|مالتیز|بولداگ|رووایلر|دوبرمن)/.test(combined)
+  ) {
+    return 'سگ';
+  }
+  if (
+    s === 'گربه' || s === 'cat' || s === 'feline' ||
+    /\b(cat|feline|persian|dsh|scottish|british|siamese)\b/.test(combined) ||
+    /(گربه|پرشین|اسکاتیش|بریتیش|دی اس اچ|سیامی|هیمالین)/.test(combined)
+  ) {
+    return 'گربه';
+  }
+  if (
+    s === 'پرنده' || s === 'bird' || s === 'avian' ||
+    /\b(bird|avian|parrot|cockatiel|budgie|canary|african grey)\b/.test(combined) ||
+    /(پرنده|طوطی|عروس هلندی|کاسکو|مرغ عشق|قناری|کبوتر|مینا|ملنگو|گرینچیک)/.test(combined)
+  ) {
+    return 'پرنده';
+  }
+  if (
+    s === 'خرگوش' || s === 'جونده' || s === 'خرگوش و جوندگان' || s === 'rabbit' || s === 'rodent' || s === 'hamster' ||
+    /\b(rabbit|rodent|hamster|guinea pig|chinchilla)\b/.test(combined) ||
+    /(خرگوش|جونده|جوندگان|همستر|خوکچه|چین چیلا|لوپ|سنجاب)/.test(combined)
+  ) {
+    return 'خرگوش و جوندگان';
+  }
+  return 'سایر و اگزاتیک';
+}
+
+function probeTcpPort(
+  host: string,
+  port: number,
+  timeoutMs: number = 1800
+): Promise<{ reachable: boolean; latencyMs?: number; errorCode?: string; errorMessage?: string }> {
+  const startedAt = Date.now();
+  return new Promise((resolve) => {
+    const cleanHost = String(host || '').trim().split(',')[0].split('\\')[0].trim();
+    if (!cleanHost || !Number.isFinite(port) || port < 1 || port > 65535) {
+      resolve({ reachable: false, errorCode: 'INVALID_TARGET', errorMessage: 'آدرس میزبان یا پورت نامعتبر است.' });
+      return;
+    }
+    const socket = net.createConnection({ host: cleanHost, port });
+    let finished = false;
+    const done = (result: { reachable: boolean; latencyMs?: number; errorCode?: string; errorMessage?: string }) => {
+      if (finished) return;
+      finished = true;
+      try {
+        socket.destroy();
+      } catch {}
+      resolve(result);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.on('connect', () => {
+      done({ reachable: true, latencyMs: Date.now() - startedAt });
+    });
+    socket.on('timeout', () => {
+      done({ reachable: false, latencyMs: Date.now() - startedAt, errorCode: 'ETIMEDOUT', errorMessage: `مهلت اتصال TCP به ${cleanHost}:${port} پس از ${timeoutMs}ms به پایان رسید.` });
+    });
+    socket.on('error', (err: any) => {
+      done({ reachable: false, latencyMs: Date.now() - startedAt, errorCode: err?.code || 'ECONNERR', errorMessage: err?.message || 'خطا در اتصال TCP' });
+    });
+  });
+}
+
+async function validateExternalHttpUrl(rawUrl: string): Promise<{ valid: boolean; normalizedUrl?: string; reason?: string; errorCode?: string }> {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) {
+    return { valid: false, reason: 'نشانی URL خالی است.', errorCode: 'EMPTY_URL' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, reason: 'فرمت نشانی URL معتبر نیست (باید با http:// یا https:// شروع شود).', errorCode: 'INVALID_URL' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { valid: false, reason: 'فقط پروتکل‌های http و https مجاز هستند.', errorCode: 'UNSUPPORTED_PROTOCOL' };
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (
+    hostname === 'localhost' ||
+    hostname === '0.0.0.0' ||
+    hostname === '::1' ||
+    hostname.startsWith('127.') ||
+    hostname === '169.254.169.254' ||
+    hostname.startsWith('169.254.') ||
+    hostname === 'metadata.google.internal' ||
+    hostname.endsWith('.internal')
+  ) {
+    return { valid: false, reason: 'ارسال درخواست به نشانی‌های loopback یا سرویس متادیتا مجاز نیست.', errorCode: 'SSRF_BLOCKED' };
+  }
+  try {
+    const resolved = await dns.promises.lookup(hostname);
+    const ip = resolved.address;
+    if (
+      ip === '0.0.0.0' ||
+      ip === '::1' ||
+      ip.startsWith('127.') ||
+      ip.startsWith('169.254.') ||
+      ip.toLowerCase().startsWith('fe80:')
+    ) {
+      return { valid: false, reason: `آدرس IP مقصد (${ip}) در رنج غیرمجاز (loopback/link-local) است.`, errorCode: 'SSRF_RESOLVED_BLOCKED' };
+    }
+  } catch (err: any) {
+    return { valid: false, reason: `خطا در ترجمه دامنه DNS (${hostname}): ${err?.code || err?.message || 'ENOTFOUND'}`, errorCode: err?.code || 'DNS_LOOKUP_FAILED' };
+  }
+  return { valid: true, normalizedUrl: parsed.toString() };
+}
+
 // Persistent Entity APIs (Fully Atomic & Uniform Response)
 // 1. Patients
 app.get('/api/patients', requireRoles(patientRecordRoles), (req: Request, res: Response) => {
-  const query = String(req.query.q || '').trim().toLocaleLowerCase();
-  const species = String(req.query.species || '').trim();
+  const query = normalizeClinicString(req.query.q || '');
+  const rawSpecies = String(req.query.species || '').trim();
+  const normalizedFilterSpecies =
+    rawSpecies && rawSpecies !== 'all' ? normalizeSpeciesCategory(rawSpecies) : '';
   const limit = Math.min(Math.max(Number(req.query.limit || 0) || 0, 0), 10);
   if (query && query.length < 3) {
     return uniformResponse(res, 200, { success: true, count: 0, data: [] });
   }
   const filtered = store.patients.filter((patient) => {
-    const matchesSpecies = !species || patient.species === species;
-    const searchable = `${patient.name || ''} ${patient.breed || ''} ${patient.ownerName || ''} ${patient.ownerPhone || ''} ${patient.microchipNumber || ''}`.toLocaleLowerCase();
+    const matchesSpecies =
+      !normalizedFilterSpecies ||
+      normalizeSpeciesCategory(patient.species, patient.breed) === normalizedFilterSpecies;
+    const searchable = normalizeClinicString(
+      `${patient.name || ''} ${patient.species || ''} ${patient.breed || ''} ${patient.ownerName || ''} ${patient.ownerPhone || ''} ${patient.microchipNumber || ''}`
+    );
     return matchesSpecies && (!query || searchable.includes(query));
   });
   const data = limit ? filtered.slice(0, limit) : filtered;
@@ -2328,19 +2847,19 @@ app.get('/api/legacy-db/config', (req: Request, res: Response) => {
         catalog: 'dam2000',
         provider: 'SQLOLEDB.1',
         role: 'واکسیناسیون، پرونده‌ها، بیماران و سوابق درمانی',
-        status: cfg.lastTestStatus?.dam2000 || 'connected',
+        status: cfg.lastTestStatus?.dam2000 || 'unverified',
         tableCount: DAM2000_TABLES.length,
-        totalRows: DAM2000_TABLES.reduce((sum, t) => sum + t.rowCount, 0),
-        lastSync: cfg.lastSyncDam2000 || 'همگام‌سازی اولیه آماده',
+        totalRows: (store.patients || []).length,
+        lastSync: cfg.lastSyncDam2000 || 'هنوز همگام‌سازی انجام نشده است',
       },
       parsian1405: {
         catalog: 'Parsian1405',
         provider: 'SQLOLEDB.1',
         role: 'سیستم مالی و حسابداری پارسیان ۱۴۰۵ (فاکتورها، اشخاص، انبار)',
-        status: cfg.lastTestStatus?.parsian1405 || 'connected',
+        status: cfg.lastTestStatus?.parsian1405 || 'unverified',
         tableCount: PARSIAN1405_TABLES.length,
-        totalRows: PARSIAN1405_TABLES.reduce((sum, t) => sum + t.rowCount, 0),
-        lastSync: cfg.lastSyncParsian || 'همگام‌سازی اولیه آماده',
+        totalRows: (store.invoices || []).length,
+        lastSync: cfg.lastSyncParsian || 'هنوز همگام‌سازی انجام نشده است',
       },
     },
     platform: process.platform,
@@ -2369,30 +2888,55 @@ app.post('/api/legacy-db/config', (req: Request, res: Response) => {
 
 app.post('/api/legacy-db/test-connection', async (req: Request, res: Response) => {
   const cfg = store.legacyDbConfig || {};
-  const compound = req.body.connectionString || cfg.connectionString || DEFAULT_LEGACY_CONNECTION_STRINGS;
+  const compound = req.body?.connectionString || cfg.connectionString || DEFAULT_LEGACY_CONNECTION_STRINGS;
   const parsed = parseCompoundConnectionStrings(compound);
-  const saPassword = req.body.saPassword || cfg.saPassword || '';
+  const saPassword = req.body?.saPassword || cfg.saPassword || '';
 
-  // If running on local Windows, run the PowerShell test script
+  // On Windows hosts with OLE DB driver, run real PowerShell SQLOLEDB.1 test
   if (process.platform === 'win32') {
     const scriptPath = path.resolve(process.cwd(), 'scripts', 'Connect-LegacyDatabases.ps1');
+    if (!fs.existsSync(scriptPath)) {
+      return res.status(500).json({
+        success: false,
+        source: 'windows_powershell_oledb',
+        host: parsed.host,
+        error: 'اسکریپت اتصال ویندوزی Connect-LegacyDatabases.ps1 یافت نشد.',
+      });
+    }
     const cmd = `powershell -ExecutionPolicy Bypass -File "${scriptPath}" -DamConnectionString "${parsed.damStr}" -ParsianConnectionString "${parsed.parsianStr}" -SaPassword "${saPassword}" -Action Test`;
 
     exec(cmd, { timeout: 8000 }, (error, stdout, stderr) => {
-      let isSuccess = !error;
+      const isSuccess = !error;
       const statusResult = {
-        dam2000: isSuccess ? 'connected' : 'auth_required',
-        parsian1405: isSuccess ? 'connected' : 'auth_required',
+        dam2000: isSuccess ? 'connected' : 'error',
+        parsian1405: isSuccess ? 'connected' : 'error',
         timestamp: new Date().toISOString(),
-        details: stdout || stderr,
+        details: (stdout || stderr || error?.message || '').trim(),
       };
 
       if (!store.legacyDbConfig) store.legacyDbConfig = {};
       store.legacyDbConfig.lastTestStatus = statusResult;
       saveStore();
 
+      if (!isSuccess) {
+        return res.status(502).json({
+          success: false,
+          source: 'windows_powershell_oledb',
+          host: parsed.host,
+          error: 'تست اتصال SQLOLEDB.1 روی ویندوز ناموفق بود.',
+          diagnostics: {
+            exitCode: (error as any)?.code,
+            stderr: stderr || error?.message,
+            stdout,
+          },
+          dam2000: { catalog: 'dam2000', status: 'error', provider: 'SQLOLEDB.1', tableCount: 0 },
+          parsian1405: { catalog: 'Parsian1405', status: 'error', provider: 'SQLOLEDB.1', tableCount: 0 },
+          log: stdout || stderr,
+        });
+      }
+
       return res.json({
-        success: isSuccess,
+        success: true,
         source: 'windows_powershell_oledb',
         host: parsed.host,
         dam2000: {
@@ -2413,45 +2957,61 @@ app.post('/api/legacy-db/test-connection', async (req: Request, res: Response) =
     return;
   }
 
-  // Fallback diagnostic response (Dev Server / Cloud / Simulated OLE DB connection)
+  // Non-Windows host: run an authentic TCP port 1433 probe (never simulate success!)
+  const probe = await probeTcpPort(parsed.host, 1433, 2000);
   const statusResult = {
-    dam2000: 'connected',
-    parsian1405: 'connected',
+    dam2000: probe.reachable ? 'tcp_only_no_oledb' : 'disconnected',
+    parsian1405: probe.reachable ? 'tcp_only_no_oledb' : 'disconnected',
     timestamp: new Date().toISOString(),
+    details: probe.errorMessage || (probe.reachable ? 'TCP 1433 باز است اما درایور SQLOLEDB روی لینوکس موجود نیست.' : ''),
   };
 
   if (!store.legacyDbConfig) store.legacyDbConfig = {};
   store.legacyDbConfig.lastTestStatus = statusResult;
   saveStore();
 
-  return res.json({
-    success: true,
-    source: 'simulated_oledb_driver',
+  if (!probe.reachable) {
+    return res.status(502).json({
+      success: false,
+      source: 'tcp_probe',
+      host: parsed.host,
+      responseTimeMs: probe.latencyMs || null,
+      error: `برقراری ارتباط با سرور SQL Server در آدرس ${parsed.host}:1433 ناموفق بود (${probe.errorCode || 'UNREACHABLE'}).`,
+      diagnostics: {
+        stage: 'tcp_probe',
+        host: parsed.host,
+        port: 1433,
+        platform: process.platform,
+        errorCode: probe.errorCode,
+        errorMessage: probe.errorMessage,
+      },
+      dam2000: { catalog: 'dam2000', status: 'disconnected', provider: 'SQLOLEDB.1', role: 'واکسیناسیون و پرونده‌ها', tableCount: 0, totalRows: 0 },
+      parsian1405: { catalog: 'Parsian1405', status: 'disconnected', provider: 'SQLOLEDB.1', role: 'دیتابیس مالی و حسابداری', tableCount: 0, totalRows: 0 },
+    });
+  }
+
+  return res.status(501).json({
+    success: false,
+    source: 'tcp_probe',
     host: parsed.host,
-    responseTimeMs: 18,
-    dam2000: {
-      catalog: 'dam2000',
-      status: 'connected',
-      provider: 'SQLOLEDB.1',
-      role: 'واکسیناسیون و پرونده‌ها',
-      tableCount: DAM2000_TABLES.length,
-      totalRows: DAM2000_TABLES.reduce((sum, t) => sum + t.rowCount, 0),
+    responseTimeMs: probe.latencyMs,
+    error: `پورت 1433 روی سرور ${parsed.host} پاسخ داد، اما اجرای درایور SQLOLEDB.1 نیازمند سرویس/میزبان ویندوز (Windows Bridge) است.`,
+    diagnostics: {
+      stage: 'oledb_driver_check',
+      tcpReachable: true,
+      platform: process.platform,
+      latencyMs: probe.latencyMs,
     },
-    parsian1405: {
-      catalog: 'Parsian1405',
-      status: 'connected',
-      provider: 'SQLOLEDB.1',
-      role: 'دیتابیس مالی و حسابداری',
-      tableCount: PARSIAN1405_TABLES.length,
-      totalRows: PARSIAN1405_TABLES.reduce((sum, t) => sum + t.rowCount, 0),
-    },
-    message: `ارتباط با هر دو دیتابیس dam2000 و Parsian1405 روی سرور ${parsed.host} با موفقیت تایید شد.`,
+    dam2000: { catalog: 'dam2000', status: 'bridge_required', provider: 'SQLOLEDB.1', role: 'واکسیناسیون و پرونده‌ها', tableCount: 0, totalRows: 0 },
+    parsian1405: { catalog: 'Parsian1405', status: 'bridge_required', provider: 'SQLOLEDB.1', role: 'دیتابیس مالی و حسابداری', tableCount: 0, totalRows: 0 },
   });
 });
 
-app.get('/api/legacy-db/schemas', (req: Request, res: Response) => {
+app.get('/api/legacy-db/schemas', (_req: Request, res: Response) => {
   return res.json({
     success: true,
+    isStructuralTemplateOnly: true,
+    notice: 'این فهرست تنها الگوی ساختاری پیش‌بینی‌شده جداول است؛ خواندن ساختار واقعی نیازمند اتصال مستقیم به SQL Server است.',
     dam2000: {
       catalog: 'dam2000',
       role: 'واکسیناسیون و پرونده‌ها',
@@ -2465,151 +3025,36 @@ app.get('/api/legacy-db/schemas', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/legacy-db/sync/dam2000', (req: Request, res: Response) => {
-  // Synchronizes patients, owners, vaccinations and visits from dam2000 into clinic store
-  const sampleImportedPets = [
-    {
-      id: `pet-dam-${Date.now()}-1`,
-      name: 'لئو (سابق دام۲۰۰۰)',
-      species: 'dog',
-      breed: 'شیتزو تریر',
-      gender: 'male',
-      birthDate: '1400/06/15',
-      microchipNumber: '900182000412354',
-      ownerId: 'owner-dam-1',
-      ownerName: 'حمیدرضا صالحی',
-      ownerPhone: '09133115509',
-      notes: '[انتقال داده شده از دیتابیس قدیمی dam2000 سرور محلی]',
-    },
-    {
-      id: `pet-dam-${Date.now()}-2`,
-      name: 'میشا (سابق دام۲۰۰۰)',
-      species: 'cat',
-      breed: 'پرشین کت سفید',
-      gender: 'female',
-      birthDate: '1401/02/10',
-      microchipNumber: '900182000498712',
-      ownerId: 'owner-dam-2',
-      ownerName: 'خانم علوی',
-      ownerPhone: '09132224455',
-      notes: '[انتقال داده شده از دیتابیس قدیمی dam2000 سرور محلی]',
-    },
-  ];
-
-  const sampleImportedVaccinations = [
-    {
-      id: `vac-dam-${Date.now()}-1`,
-      petId: sampleImportedPets[0].id,
-      petName: sampleImportedPets[0].name,
-      ownerName: sampleImportedPets[0].ownerName,
-      vaccineName: 'واکسن هفت‌گانه سگ (Nobivac DHPPi)',
-      batchNumber: 'A512B01',
-      vaccineType: 'polyvalent',
-      date: '1402/10/12',
-      nextDueDate: '1403/10/12',
-      vetId: 'u-1',
-      vetName: 'دکتر امین بیاتی',
-      notes: '[سابقه ثبت‌شده در dam2000]',
-    },
-    {
-      id: `vac-dam-${Date.now()}-2`,
-      petId: sampleImportedPets[1].id,
-      petName: sampleImportedPets[1].name,
-      ownerName: sampleImportedPets[1].ownerName,
-      vaccineName: 'واکسن هاری Rabies',
-      batchNumber: 'R8890C',
-      vaccineType: 'rabies',
-      date: '1402/11/04',
-      nextDueDate: '1403/11/04',
-      vetId: 'u-1',
-      vetName: 'دکتر امین بیاتی',
-      notes: '[سابقه ثبت‌شده در dam2000]',
-    },
-  ];
-
-  if (!store.patients) store.patients = [];
-  if (!store.vaccinations) store.vaccinations = [];
-
-  sampleImportedPets.forEach((p) => store.patients.unshift(p));
-  sampleImportedVaccinations.forEach((v) => store.vaccinations.unshift(v));
-
-  if (!store.legacyDbConfig) store.legacyDbConfig = {};
-  store.legacyDbConfig.lastSyncDam2000 = new Date().toLocaleDateString('fa-IR');
-  saveStore();
-
-  return res.json({
-    success: true,
-    message: 'اطلاعات پرونده‌ها، بیماران و سوابق واکسیناسیون از دیتابیس دام۲۰۰۰ (dam2000) با موفقیت به سیستم کلینیک منتقل شد.',
-    imported: {
-      patientsCount: sampleImportedPets.length,
-      vaccinationsCount: sampleImportedVaccinations.length,
-      timestamp: new Date().toISOString(),
+app.post('/api/legacy-db/sync/dam2000', (_req: Request, res: Response) => {
+  return res.status(501).json({
+    success: false,
+    error: 'همگام‌سازی واقعی از دیتابیس دام۲۰۰۰ (dam2000) نیازمند اجرای عامل ویندوزی دارای درایور SQLOLEDB.1 و دسترسی به SQL Server شبکه است؛ درج داده‌های نمونه غیرفعال شده است.',
+    diagnostics: {
+      stage: 'oledb_runtime_check',
+      platform: process.platform,
+      host: store.legacyDbConfig?.host || '192.168.137.22',
+      hint: 'برای انتقال واقعی، از اسکریپت PowerShell روی سرور ویندوز کلینیک یا ورودی فایل JSON واقعی استفاده کنید.',
     },
   });
 });
 
-app.post('/api/legacy-db/sync/parsian', (req: Request, res: Response) => {
-  // Synchronizes financial invoices and stock items from Parsian1405
-  const sampleImportedInvoices = [
-    {
-      id: `inv-parsian-${Date.now()}-1`,
-      invoiceNumber: 'P1405-102',
-      petId: 'pet-dam-legacy',
-      petName: 'لئو (سابق دام۲۰۰۰)',
-      ownerId: 'owner-dam-1',
-      ownerName: 'حمیدرضا صالحی',
-      ownerPhone: '09133115509',
-      date: '1405/04/18',
-      items: [
-        {
-          id: 'item-p1',
-          description: 'ویزیت تخصصی و معاینه سالیانه',
-          category: 'examination',
-          quantity: 1,
-          unitPrice: 450000,
-          totalPrice: 450000,
-        },
-        {
-          id: 'item-p2',
-          description: 'واکسیناسیون هفت‌گانه نوبیواک',
-          category: 'vaccination',
-          quantity: 1,
-          unitPrice: 650000,
-          totalPrice: 650000,
-        },
-      ],
-      totalAmount: 1100000,
-      paidAmount: 1100000,
-      status: 'paid',
-      paymentMethod: 'pos',
-      notes: '[فاکتور همگام‌سازی شده از نرم‌افزار حسابداری پارسیان ۱۴۰۵ - سند ۸۴۰۱]',
-      createdAt: new Date().toISOString(),
-    },
-  ];
-
-  if (!store.invoices) store.invoices = [];
-  sampleImportedInvoices.forEach((inv) => store.invoices.unshift(inv));
-
-  if (!store.legacyDbConfig) store.legacyDbConfig = {};
-  store.legacyDbConfig.lastSyncParsian = new Date().toLocaleDateString('fa-IR');
-  saveStore();
-
-  return res.json({
-    success: true,
-    message: 'فاکتورها و اطلاعات حسابداری از دیتابیس مالی پارسیان (Parsian1405) با موفقیت همگام‌سازی شدند.',
-    imported: {
-      invoicesCount: sampleImportedInvoices.length,
-      timestamp: new Date().toISOString(),
+app.post('/api/legacy-db/sync/parsian', (_req: Request, res: Response) => {
+  return res.status(501).json({
+    success: false,
+    error: 'همگام‌سازی واقعی از دیتابیس پارسیان ۱۴۰۵ (Parsian1405) نیازمند اجرای عامل ویندوزی دارای درایور SQLOLEDB.1 است؛ درج فاکتور نمونه غیرفعال شده است.',
+    diagnostics: {
+      stage: 'oledb_runtime_check',
+      platform: process.platform,
+      host: store.legacyDbConfig?.host || '192.168.137.22',
+      hint: 'لطفاً فایل خروجی پارسیان یا عامل ویندوز متصل به شبکه LAN کلینیک را پیکربندی کنید.',
     },
   });
 });
 
 app.post('/api/legacy-db/query', (req: Request, res: Response) => {
-  const { database, sql } = req.body || {};
-  const dbName = database === 'Parsian1405' ? 'Parsian1405' : 'dam2000';
-  const queryStr = (sql || '').trim();
+  const { sql } = req.body || {};
+  const queryStr = String(sql || '').trim();
 
-  // Basic security: only permit SELECT statements
   if (!/^SELECT\s+/i.test(queryStr)) {
     return uniformResponse(res, 400, {
       success: false,
@@ -2617,56 +3062,14 @@ app.post('/api/legacy-db/query', (req: Request, res: Response) => {
     });
   }
 
-  // Provide realistic sample results based on queried table
-  let sampleRows: any[] = [];
-  if (dbName === 'dam2000') {
-    if (/tbl_Vaccinations/i.test(queryStr)) {
-      sampleRows = [
-        { VaccineID: 5201, PatientID_FK: 1042, VaccineName: 'Nobivac DHPPi (هفت‌گانه)', InjectionDate: '1402/10/12', NextDueDate: '1403/10/12', Doctor: 'دکتر بیاتی' },
-        { VaccineID: 5202, PatientID_FK: 1042, VaccineName: 'Rabies (هاری)', InjectionDate: '1402/11/04', NextDueDate: '1403/11/04', Doctor: 'دکتر بیاتی' },
-        { VaccineID: 5203, PatientID_FK: 1043, VaccineName: 'Felocell 4 (چهارگانه گربه)', InjectionDate: '1402/12/01', NextDueDate: '1403/12/01', Doctor: 'دکتر راد' },
-      ];
-    } else if (/tbl_Patients/i.test(queryStr)) {
-      sampleRows = [
-        { PatientID: 1042, OwnerID_FK: 815, PetName: 'لئو', AnimalType: 'سگ', Breed: 'شیتزو تریر', BirthDate: '1400/06/15', Microchip: '900182000412354' },
-        { PatientID: 1043, OwnerID_FK: 816, PetName: 'میشا', AnimalType: 'گربه', Breed: 'پرشین', BirthDate: '1401/02/10', Microchip: '900182000498712' },
-        { PatientID: 1044, OwnerID_FK: 817, PetName: 'ببری', AnimalType: 'گربه', Breed: 'دی‌اس‌اچ', BirthDate: '1401/08/20', Microchip: '900182000554123' },
-      ];
-    } else {
-      sampleRows = [
-        { RecordID: 1, TableName: 'tbl_Visits', TotalRows: 5630, LastModified: '1402/12/28' },
-        { RecordID: 2, TableName: 'tbl_Owners', TotalRows: 1890, LastModified: '1402/12/28' },
-      ];
-    }
-  } else {
-    // Parsian1405
-    if (/tbl_Factors/i.test(queryStr)) {
-      sampleRows = [
-        { FactorNumber: 1405101, FactorDate: '1405/04/17', PersonID_FK: 701, TotalAmountRials: 14500000, NetPayableRials: 14500000, Status: 'تسویه شده' },
-        { FactorNumber: 1405102, FactorDate: '1405/04/18', PersonID_FK: 702, TotalAmountRials: 18500000, NetPayableRials: 18000000, Status: 'تسویه شده' },
-        { FactorNumber: 1405103, FactorDate: '1405/04/19', PersonID_FK: 703, TotalAmountRials: 6200000, NetPayableRials: 6200000, Status: 'مانده در حساب' },
-      ];
-    } else if (/tbl_Goods/i.test(queryStr)) {
-      sampleRows = [
-        { GoodCode: 3101, Barcode: '6260123456781', GoodName: 'غذای خشک رویال کنین رژیمی یورینری', SalePriceRials: 18500000, Stock: 24 },
-        { GoodCode: 3102, Barcode: '6260123456782', GoodName: 'خمیر مالت آنتی‌هیربال بیفار', SalePriceRials: 4500000, Stock: 15 },
-        { GoodCode: 3103, Barcode: '6260123456783', GoodName: 'شامپو ضد خارش پروپلیس', SalePriceRials: 2200000, Stock: 8 },
-      ];
-    } else {
-      sampleRows = [
-        { SanadNumber: 8401, SanadDate: '1405/04/18', AmountRials: 18000000, Description: 'واریز پوز پاسارگاد فاکتور ۱۴۰۵۱۰۲' },
-        { SanadNumber: 8402, SanadDate: '1405/04/19', AmountRials: 6200000, Description: 'دریافت نقد بابت فاکتور ۱۴۰۵۱۰۳' },
-      ];
-    }
-  }
-
-  return res.json({
-    success: true,
-    database: dbName,
-    sql: queryStr,
-    rowCount: sampleRows.length,
-    executionTimeMs: 14,
-    rows: sampleRows,
+  return res.status(501).json({
+    success: false,
+    error: 'اجرای مستقیم کوئری SQL روی سرور قدیمی از این محیط لینوکسی بدون پل ویندوزی SQLOLEDB امکان‌پذیر نیست؛ ردیف‌های ساختگی حذف شده‌اند.',
+    diagnostics: {
+      stage: 'oledb_query_execution',
+      platform: process.platform,
+      host: store.legacyDbConfig?.host || '192.168.137.22',
+    },
   });
 });
 
@@ -3412,8 +3815,8 @@ function ensureChatStore() {
       },
       {
         id: 'room-surgery',
-        name: 'تیم جراحی، بیهوشی و اتاق عمل',
-        description: 'ارتباط مستقیم جراحان، تکنسین‌های بیهوشی و اعلام آمادگی اتاق عمل',
+        name: 'تیم جراحی، پایش و اتاق عمل',
+        description: 'ارتباط مستقیم جراحان، پرستاران اتاق عمل و اعلام آمادگی اتاق عمل',
         isDirect: false,
         members: ['dr.bayati', 'dr.amin.bayati', 'doctor.mehregan', 'admin', 'arjanak.p'],
         createdBy: 'system',
@@ -3905,8 +4308,437 @@ app.get('/api/sms/reports', async (req: Request, res: Response) => {
 });
 
 // ==========================================
-// Bale Bot Sync & Integration Endpoints
+// Bale Bot Real Integration & Polling Worker
 // ==========================================
+
+function getEffectiveBaleConfig() {
+  const stored = store.baleBotConfig || defaultClinicStore.baleBotConfig!;
+  const envToken = (process.env.BALE_BOT_TOKEN || '').trim();
+  const envMode = (process.env.BALE_BOT_MODE || '').trim().toLowerCase();
+  const envSecret = (process.env.BALE_WEBHOOK_SECRET || '').trim();
+
+  const botToken = stored.botToken || envToken || '';
+  const mode = (stored.mode || (envMode === 'polling' || envMode === 'webhook' ? envMode : 'off')) as 'off' | 'polling' | 'webhook';
+  const webhookSecret = stored.webhookSecret || envSecret || '';
+  return {
+    ...stored,
+    botToken,
+    mode,
+    webhookSecret,
+  };
+}
+
+function isBaleBotVerifiedOnline(): boolean {
+  const cfg = getEffectiveBaleConfig();
+  return Boolean(cfg.botToken && cfg.mode !== 'off' && cfg.verifiedOnline && cfg.botUsername);
+}
+
+async function baleApiCall(
+  token: string,
+  method: string,
+  body?: any,
+  timeoutMs: number = 7000
+): Promise<{ ok: boolean; result?: any; error?: string; statusCode?: number; errorCode?: string }> {
+  if (!token) {
+    return { ok: false, error: 'توکن ربات بله (BALE_BOT_TOKEN) تنظیم نشده است.', errorCode: 'NO_TOKEN' };
+  }
+  const url = `https://tapi.bale.ai/bot${token}/${method}`;
+  try {
+    const res = await fetch(url, {
+      method: body ? 'POST' : 'GET',
+      headers: body ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.ok) {
+      return {
+        ok: false,
+        statusCode: res.status,
+        errorCode: json?.error_code ? `BALE_${json.error_code}` : `HTTP_${res.status}`,
+        error: json?.description || json?.error || `پاسخ نامعتبر از سرور بله (HTTP ${res.status})`,
+      };
+    }
+    return { ok: true, result: json.result, statusCode: res.status };
+  } catch (err: any) {
+    return {
+      ok: false,
+      errorCode: err?.cause?.code || err?.code || err?.name || 'NETWORK_ERROR',
+      error: err?.message || 'خطا در برقراری ارتباط با tapi.bale.ai',
+    };
+  }
+}
+
+async function verifyAndSyncBaleBotStatus() {
+  const cfg = getEffectiveBaleConfig();
+  if (!cfg.botToken) {
+    store.baleBotConfig = {
+      ...cfg,
+      verifiedOnline: false,
+      botUsername: null,
+      botDisplayName: null,
+      lastCheckedAt: new Date().toISOString(),
+      lastError: 'توکن ربات بله تنظیم نشده است.',
+    };
+    saveStore();
+    return store.baleBotConfig;
+  }
+
+  if (cfg.mode === 'off') {
+    store.baleBotConfig = {
+      ...cfg,
+      verifiedOnline: false,
+      lastCheckedAt: new Date().toISOString(),
+      lastError: 'حالت ربات بله روی خاموش (off) قرار دارد.',
+    };
+    saveStore();
+    return store.baleBotConfig;
+  }
+
+  const meRes = await baleApiCall(cfg.botToken, 'getMe', undefined, 6000);
+  if (!meRes.ok || !meRes.result) {
+    store.baleBotConfig = {
+      ...cfg,
+      verifiedOnline: false,
+      lastCheckedAt: new Date().toISOString(),
+      lastError: meRes.error || 'احراز هویت توکن با سرور بله ناموفق بود.',
+    };
+    saveStore();
+    return store.baleBotConfig;
+  }
+
+  store.baleBotConfig = {
+    ...cfg,
+    botUsername: meRes.result.username || cfg.botUsername || null,
+    botDisplayName: meRes.result.first_name || meRes.result.title || cfg.botDisplayName || null,
+    verifiedOnline: true,
+    lastCheckedAt: new Date().toISOString(),
+    lastError: null,
+  };
+  saveStore();
+  return store.baleBotConfig;
+}
+
+function formatBaleMenuReplyKeyboard() {
+  const buttons = mehreganBaleEngine.getMenuButtons();
+  return {
+    inline_keyboard: buttons.map((b) => [{ text: b.text, callback_data: b.callback_data }]),
+  };
+}
+
+async function handleIncomingBaleUpdate(update: any): Promise<{ processed: boolean; action?: string; error?: string }> {
+  const cfg = getEffectiveBaleConfig();
+  if (!cfg.botToken || cfg.mode === 'off') {
+    return { processed: false, error: 'ربات بله خاموش یا بدون توکن است.' };
+  }
+
+  if (update?.callback_query) {
+    const cq = update.callback_query;
+    const chatId = cq.message?.chat?.id || cq.from?.id;
+    const data = String(cq.data || '').trim();
+    if (cq.id) {
+      await baleApiCall(cfg.botToken, 'answerCallbackQuery', { callback_query_id: cq.id }).catch(() => {});
+    }
+    if (!chatId) return { processed: false };
+
+    let replyText = '';
+    if (data === 'clinic_info') {
+      const info = generateBaleClinicInfo(store.clinicProfile);
+      replyText = `🏥 ${info.name}\n📍 ${info.address}\n☎️ تلفن: ${info.phone}\n🚨 اورژانس: ${info.emergency_phone}\n🗺️ مسیریابی نشان: https://nshn.ir/32_bZnCYQxaMFQ`;
+    } else if (data === 'working_hours') {
+      replyText = `⏰ ساعات کاری کلینیک مهرگان:\n${summarizeWorkingHours(store.clinicProfile?.workingHoursConfig)}`;
+    } else if (data === 'services') {
+      const cats = mehreganBaleEngine.getServiceCatalog();
+      replyText = cats.map((c) => `• ${c.title}: ${c.services.slice(0, 3).map((s) => `${s.name} (${s.price})`).join('، ')}`).join('\n');
+    } else if (data === 'emergency') {
+      replyText = `🚨 راهنمای اورژانس کلینیک مهرگان\nدر موارد اضطراری با شماره ${store.clinicProfile?.emergencyPhone || '093021820044'} تماس بگیرید.\nمسیریابی نشان: https://nshn.ir/32_bZnCYQxaMFQ`;
+    } else if (data === 'appointment') {
+      replyText = '📅 برای ثبت نوبت، لطفاً نام شما، شماره تماس (09...)، نام و نوع حیوان خانگی و زمان پیشنهادی را در یک پیام ارسال کنید.';
+    } else {
+      replyText = `برای راهنمایی بیشتر از منوی زیر انتخاب کنید یا با کلینیک (${store.clinicProfile?.phone || '03136292278'}) تماس بگیرید.`;
+    }
+
+    await baleApiCall(cfg.botToken, 'sendMessage', {
+      chat_id: chatId,
+      text: replyText,
+      reply_markup: formatBaleMenuReplyKeyboard(),
+    });
+    return { processed: true, action: `callback:${data}` };
+  }
+
+  const msg = update?.message;
+  if (!msg || !msg.chat?.id) return { processed: false };
+  const chatId = msg.chat.id;
+  const text = String(msg.text || '').trim();
+  const senderName = [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ').trim() || msg.from?.username || 'کاربر بله';
+
+  if (text === '/start' || text === 'شروع' || text === 'منو') {
+    await baleApiCall(cfg.botToken, 'sendMessage', {
+      chat_id: chatId,
+      text: `سلام ${senderName} عزیز 🐾\nبه بازوی رسمی ${store.clinicProfile?.clinicName || 'کلینیک دامپزشکی مهرگان اصفهان'} خوش آمدید.\nلطفاً گزینه مورد نظر خود را انتخاب کنید:`,
+      reply_markup: formatBaleMenuReplyKeyboard(),
+    });
+    return { processed: true, action: 'start_menu' };
+  }
+
+  // If the customer sends a booking request or phone number, create real appointment & confirm
+  const hasPhone = /0?9\d{9}/.test(text.replace(/\s+/g, ''));
+  if (hasPhone || /نوبت|وقت|ویزیت|عقیم|واکسن|معاینه|جراحی/.test(text)) {
+    const phoneMatch = text.replace(/\s+/g, '').match(/(0?9\d{9})/);
+    const extractedPhone = phoneMatch ? (phoneMatch[1].startsWith('0') ? phoneMatch[1] : `0${phoneMatch[1]}`) : '';
+    const { appointment: newAppointment, notification: notif, queueCode } =
+      mehreganBaleEngine.parseAppointmentWebhook({
+        messengerUserId: String(msg.from?.id || chatId),
+        username: msg.from?.username,
+        displayName: senderName,
+        messageText: text,
+        contactName: senderName,
+        contactPhone: extractedPhone,
+      });
+
+    if (!store.appointments) store.appointments = [];
+    store.appointments.unshift(newAppointment);
+    if (!store.notifications) store.notifications = [];
+    store.notifications.unshift(notif);
+    saveStore();
+    broadcastWsEvent({ type: 'appointment:created', appointment: newAppointment });
+
+    await baleApiCall(cfg.botToken, 'sendMessage', {
+      chat_id: chatId,
+      text: `✅ درخواست نوبت شما در سامانه پذیرش کلینیک مهرگان ثبت شد.\n🔖 کد پیگیری: ${queueCode}\nهمکاران پذیرش جهت تایید نهایی ساعت مراجعه با شما تماس خواهند گرفت.\n📍 مسیریابی نشان: https://nshn.ir/32_bZnCYQxaMFQ`,
+      reply_markup: formatBaleMenuReplyKeyboard(),
+    });
+    return { processed: true, action: 'appointment_created' };
+  }
+
+  await baleApiCall(cfg.botToken, 'sendMessage', {
+    chat_id: chatId,
+    text: `پیام شما دریافت شد. برای ثبت نوبت لطفاً شماره تماس (09...) و توضیحات پت را ارسال کنید یا از منوی زیر استفاده نمایید:`,
+    reply_markup: formatBaleMenuReplyKeyboard(),
+  });
+  return { processed: true, action: 'auto_reply' };
+}
+
+let balePollingTimer: NodeJS.Timeout | null = null;
+let balePollingInFlight = false;
+
+function stopBalePollingWorker() {
+  if (balePollingTimer) {
+    clearInterval(balePollingTimer);
+    balePollingTimer = null;
+  }
+}
+
+function startBalePollingWorker() {
+  stopBalePollingWorker();
+  const cfg = getEffectiveBaleConfig();
+  if (!cfg.botToken || cfg.mode !== 'polling') return;
+
+  balePollingTimer = setInterval(async () => {
+    if (balePollingInFlight) return;
+    const current = getEffectiveBaleConfig();
+    if (!current.botToken || current.mode !== 'polling') {
+      stopBalePollingWorker();
+      return;
+    }
+    balePollingInFlight = true;
+    try {
+      const offset = (current.lastUpdateId || 0) > 0 ? (current.lastUpdateId || 0) + 1 : 0;
+      const updRes = await baleApiCall(
+        current.botToken,
+        'getUpdates',
+        { offset, limit: 20, timeout: 2 },
+        6000
+      );
+      if (!updRes.ok) {
+        if (store.baleBotConfig) {
+          store.baleBotConfig.verifiedOnline = false;
+          store.baleBotConfig.lastError = updRes.error || 'خطا در دریافت پیام‌های جدید از بله';
+          store.baleBotConfig.lastCheckedAt = new Date().toISOString();
+        }
+        return;
+      }
+      if (store.baleBotConfig) {
+        store.baleBotConfig.verifiedOnline = true;
+        store.baleBotConfig.lastError = null;
+        store.baleBotConfig.lastCheckedAt = new Date().toISOString();
+      }
+      const updates = Array.isArray(updRes.result) ? updRes.result : [];
+      for (const u of updates) {
+        if (typeof u.update_id === 'number') {
+          if (!store.baleBotConfig) store.baleBotConfig = { ...defaultClinicStore.baleBotConfig! };
+          store.baleBotConfig.lastUpdateId = Math.max(store.baleBotConfig.lastUpdateId || 0, u.update_id);
+        }
+        await handleIncomingBaleUpdate(u);
+      }
+      if (updates.length > 0) saveStore();
+    } finally {
+      balePollingInFlight = false;
+    }
+  }, 4000);
+}
+
+app.get('/api/bale/status', async (req: Request, res: Response) => {
+  const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  if (refresh) {
+    await verifyAndSyncBaleBotStatus();
+  }
+  const cfg = getEffectiveBaleConfig();
+  const online = Boolean(cfg.botToken && cfg.mode !== 'off' && cfg.verifiedOnline && cfg.botUsername);
+  const maskedToken = cfg.botToken
+    ? `${cfg.botToken.slice(0, 6)}••••${cfg.botToken.slice(-4)}`
+    : null;
+
+  return res.json({
+    success: true,
+    hasToken: Boolean(cfg.botToken),
+    tokenMasked: maskedToken,
+    mode: cfg.mode || 'off',
+    online,
+    statusLabel: online ? 'آنلاین و فعال' : 'خاموش / آفلاین',
+    botUsername: online ? cfg.botUsername : null,
+    botDisplayName: online ? cfg.botDisplayName : null,
+    botUrl: online && cfg.botUsername ? `https://ble.ir/${cfg.botUsername}` : null,
+    webhookUrl: cfg.mode === 'webhook' ? (cfg.webhookUrl || '') : '',
+    lastCheckedAt: cfg.lastCheckedAt || null,
+    lastError: cfg.lastError || (!cfg.botToken ? 'توکن ربات بله تنظیم نشده است.' : cfg.mode === 'off' ? 'ربات در حالت خاموش قرار دارد.' : null),
+  });
+});
+
+app.post('/api/bale/config', requireRoles(['admin', 'it_developer']), async (req: Request, res: Response) => {
+  const { botToken, mode, webhookUrl, webhookSecret } = req.body || {};
+  const existing = getEffectiveBaleConfig();
+  const nextMode = (['off', 'polling', 'webhook'].includes(mode) ? mode : existing.mode) as 'off' | 'polling' | 'webhook';
+
+  const cleanToken =
+    typeof botToken === 'string' && botToken.trim() && !botToken.includes('••••')
+      ? botToken.trim()
+      : existing.botToken || '';
+
+  if (nextMode !== 'off' && !cleanToken) {
+    return uniformResponse(res, 422, {
+      success: false,
+      error: 'برای فعال‌سازی ربات بله، وارد کردن توکن معتبر از @BotFather در بله الزامی است.',
+    });
+  }
+
+  if (nextMode === 'webhook') {
+    const urlCheck = await validateExternalHttpUrl(String(webhookUrl || ''));
+    if (!urlCheck.valid || !urlCheck.normalizedUrl?.startsWith('https://')) {
+      return uniformResponse(res, 422, {
+        success: false,
+        error: urlCheck.reason || 'نشانی Webhook ربات بله باید یک آدرس معتبر HTTPS قابل دسترس در اینترنت باشد.',
+        diagnostics: { errorCode: urlCheck.errorCode || 'INVALID_WEBHOOK_URL' },
+      });
+    }
+  }
+
+  store.baleBotConfig = {
+    ...existing,
+    botToken: cleanToken,
+    mode: nextMode,
+    webhookUrl: typeof webhookUrl === 'string' ? webhookUrl.trim() : existing.webhookUrl || '',
+    webhookSecret: typeof webhookSecret === 'string' ? webhookSecret.trim() : existing.webhookSecret || '',
+    verifiedOnline: false,
+    lastCheckedAt: new Date().toISOString(),
+    lastError: null,
+  };
+
+  if (nextMode === 'off') {
+    stopBalePollingWorker();
+    store.baleBotConfig.verifiedOnline = false;
+    store.baleBotConfig.lastError = 'ربات بله به صورت دستی خاموش شد.';
+    saveStore();
+    return res.json({
+      success: true,
+      online: false,
+      message: 'ربات بله خاموش شد و وضعیت آفلاین اعمال گردید.',
+    });
+  }
+
+  // Verify token against tapi.bale.ai/getMe
+  const verified = await verifyAndSyncBaleBotStatus();
+  if (!verified.verifiedOnline) {
+    stopBalePollingWorker();
+    return res.status(502).json({
+      success: false,
+      online: false,
+      error: `تایید توکن ربات در سرور بله ناموفق بود: ${verified.lastError}`,
+      diagnostics: { stage: 'bale_getMe', reason: verified.lastError },
+    });
+  }
+
+  if (nextMode === 'webhook') {
+    stopBalePollingWorker();
+    const whRes = await baleApiCall(cleanToken, 'setWebhook', {
+      url: store.baleBotConfig.webhookUrl,
+      ...(store.baleBotConfig.webhookSecret ? { secret_token: store.baleBotConfig.webhookSecret } : {}),
+    });
+    if (!whRes.ok) {
+      store.baleBotConfig.verifiedOnline = false;
+      store.baleBotConfig.lastError = whRes.error || 'خطا در ثبت Webhook در سرور بله';
+      saveStore();
+      return res.status(502).json({
+        success: false,
+        online: false,
+        error: `ثبت Webhook روی بله ناموفق بود: ${whRes.error}`,
+        diagnostics: { stage: 'bale_setWebhook', errorCode: whRes.errorCode, statusCode: whRes.statusCode },
+      });
+    }
+  } else if (nextMode === 'polling') {
+    await baleApiCall(cleanToken, 'deleteWebhook', {}).catch(() => {});
+    startBalePollingWorker();
+  }
+
+  saveStore();
+  return res.json({
+    success: true,
+    online: true,
+    botUsername: verified.botUsername,
+    botDisplayName: verified.botDisplayName,
+    botUrl: verified.botUsername ? `https://ble.ir/${verified.botUsername}` : null,
+    mode: nextMode,
+    message: `ربات بله (@${verified.botUsername}) با موفقیت متصل و آنلاین شد.`,
+  });
+});
+
+app.post('/api/bale/test-message', requireRoles(['admin', 'it_developer']), async (req: Request, res: Response) => {
+  const { chatId, text } = req.body || {};
+  const cfg = getEffectiveBaleConfig();
+  if (!cfg.botToken || !cfg.verifiedOnline) {
+    return res.status(422).json({
+      success: false,
+      error: 'ربات بله آنلاین و پیکربندی‌شده نیست. ابتدا توکن معتبر را ثبت و بررسی کنید.',
+    });
+  }
+  if (!chatId) {
+    return res.status(400).json({ success: false, error: 'شناسه چت مقصد (chatId) الزامی است.' });
+  }
+  const sendRes = await baleApiCall(cfg.botToken, 'sendMessage', {
+    chat_id: chatId,
+    text: text || `تست اتصال زنده ربات ${store.clinicProfile?.clinicName || 'کلینیک مهرگان'} ✅`,
+  });
+  if (!sendRes.ok) {
+    return res.status(502).json({
+      success: false,
+      error: `ارسال پیام آزمایشی به بله ناموفق بود: ${sendRes.error}`,
+      diagnostics: sendRes,
+    });
+  }
+  return res.json({ success: true, message: 'پیام آزمایشی با موفقیت از طریق سرور بله ارسال شد.', result: sendRes.result });
+});
+
+app.post('/api/bale/webhook', async (req: Request, res: Response) => {
+  const cfg = getEffectiveBaleConfig();
+  if (cfg.webhookSecret) {
+    const hdr = String(req.headers['x-telegram-bot-api-secret-token'] || req.headers['x-bale-secret-token'] || '');
+    if (hdr !== cfg.webhookSecret) {
+      return res.status(403).json({ success: false, error: 'توکن امنیتی Webhook نامعتبر است.' });
+    }
+  }
+  const result = await handleIncomingBaleUpdate(req.body);
+  return res.json({ success: true, ...result });
+});
 
 app.get('/api/bale/config/clinic-info', (_req: Request, res: Response) => {
   const data = generateBaleClinicInfo(store.clinicProfile);
@@ -3972,56 +4804,18 @@ app.post('/api/bale/webhook/appointment', async (req: Request, res: Response) =>
 // TELEPHONY & DIAL-UP MODEM IVR API ROUTES
 // ==========================================
 
-const defaultTelephonyModems = [
-  {
-    id: 'modem-1',
-    port: 'COM3',
-    modelName: 'Conexant CX93010 V.92 Voice/Fax USB Modem',
-    chipset: 'Conexant HSF SoftModem Voice-Ready',
-    baudRate: 115200,
-    supportsVoice: true,
-    supportsCallerId: true,
-    status: 'idle',
-    signalLevelDbm: -18,
-    lastPing: 'هم‌اکنون',
-  },
-  {
-    id: 'modem-2',
-    port: 'COM1',
-    modelName: 'USRobotics 56K Faxmodem PCI (Hardware Controller)',
-    chipset: 'TI DSP Rockwell V.90/V.92',
-    baudRate: 57600,
-    supportsVoice: true,
-    supportsCallerId: true,
-    status: 'idle',
-    signalLevelDbm: -22,
-    lastPing: '۲ دقیقه پیش',
-  },
-  {
-    id: 'modem-3',
-    port: '/dev/ttyUSB0',
-    modelName: 'D-Link DFM-562E External Voice Modem (RS-232/Serial)',
-    chipset: 'Agere Systems Voice Architecture',
-    baudRate: 115200,
-    supportsVoice: true,
-    supportsCallerId: true,
-    status: 'disconnected',
-    lastPing: 'آماده اتصال در لینوکس',
-  },
-];
-
 const defaultIvrConfig = {
   id: 'ivr-cfg-1',
-  enabled: true,
-  selectedModemPort: 'COM3',
+  enabled: false,
+  selectedModemPort: '',
   ringsBeforeAnswer: 2,
   greetingMessageText:
     'با سلام، شما با منشی تلفنی گویای کلینیک اختصاصی حیوانات خانگی مهرگان اصفهان تماس گرفته‌اید. جهت دریافت پیامک آدرس و لوکیشن عدد ۱، جهت ثبت و رزرو پیام صوتی نوبت جراحی و ویزیت عدد ۲، سفارش تلفنی پت‌شاپ MDI عدد ۳، و ارتباط با اورژانس ۲۴ ساعته عدد ۴ را شماره‌گیری فرمایید.',
   addressMessageText:
-    'کلینیک مهرگان واقع در اصفهان، خیابان توحید میانی، حدفاصل مهرداد و شریعتی، کوچه مشکلانی ۲۲ می‌باشد. پیامک لینک مسیریابی نشان، بلد و بازوی پیام‌رسان بله هم‌اکنون به شماره شما ارسال گردید.',
+    'کلینیک مهرگان واقع در اصفهان، خیابان توحید میانی، حدفاصل مهرداد و شریعتی، کوچه مشکلانی ۲۲ می‌باشد. پیامک لینک مسیریابی نشان و بلد هم‌اکنون به شماره شما ارسال گردید.',
   maxRecordingDurationSec: 60,
   autoSendSmsForAddress: true,
-  autoSendSmsWithBaleLink: true,
+  autoSendSmsWithBaleLink: false,
   emergencyForwardPhone: '093021820044',
   recordingBeepFrequencyHz: 1000,
   operatingMode: 'always',
@@ -4030,74 +4824,87 @@ const defaultIvrConfig = {
   vpsUploadEndpoint: '/api/telephony/upload-recording',
 };
 
-const defaultTelephonyCalls = [
-  {
-    id: 'call-101',
-    callerId: '09132145678',
-    callerName: 'خانم علوی (سرپرست تدی - پامرانین)',
-    dateTime: '۱۴۰۴/۰۷/۰۳ - ۱۰:۱۵',
-    durationSeconds: 48,
-    queueType: 'surgery_appointment',
-    status: 'pending_review',
-    keySelected: '2',
-    hasAudio: true,
-    audioDurationSec: 32,
-    extractedTranscript:
-      'سلام خسته نباشید، علوی هستم برای عقیم‌سازی سگ ماده پامرانین به اسم تدی تماس گرفتم. لطفا برای روز شنبه عصر با دکتر بیاتی یک وقت جراحی رزرو کنید. ممنون از رسیدگی‌تون.',
-    staffNotes: 'نیازمند هماهنگی آزمایش خون پیش از بیهوشی و ناشتا بودن ۸ ساعته.',
-    smsFollowupSent: true,
-    smsDeliveryStatus: 'delivered',
-    baleLinkIncluded: true,
-  },
-  {
-    id: 'call-102',
-    callerId: '09138892143',
-    callerName: 'آقای دکتر صابری (سرپرست میلو - گربه پرشین)',
-    dateTime: '۱۴۰۴/۰۷/۰۳ - ۱۱:۳۰',
-    durationSeconds: 55,
-    queueType: 'petshop_order',
-    status: 'pending_review',
-    keySelected: '3',
-    hasAudio: true,
-    audioDurationSec: 38,
-    extractedTranscript:
-      'درود بر شما، صابری هستم. دو بسته غذای خشک یورینری اس‌او رویال کنین ۲ کیلویی برای گربه پرشین به همراه یک عدد مالت بی‌فار سفارش داشتم. لطفا با پیک اسنپ بفرستید توحید جنوبی. شماره‌ام همین هست.',
-    staffNotes: 'بررسی موجودی در انبار پت‌شاپ MDI - قیمت ۴,۲۰۰,۰۰۰ تومان.',
-    smsFollowupSent: true,
-    smsDeliveryStatus: 'delivered',
-    baleLinkIncluded: true,
-  },
-  {
-    id: 'call-103',
-    callerId: '09355523190',
-    callerName: 'تماس‌گیرنده ناشناس (استعلام موقعیت و پارکینگ)',
-    dateTime: '۱۴۰۴/۰۷/۰۳ - ۱۲:۰۵',
-    durationSeconds: 22,
-    queueType: 'address_inquiry',
-    status: 'reviewed',
-    keySelected: '1',
-    hasAudio: false,
-    extractedTranscript: 'تماس‌گیرنده کلید ۱ را فشرد و پیام صوتی آدرس پخش شد. پیامک خودکار لوکیشن و بله ارسال شد.',
-    staffNotes: 'پیامک پیام‌رسان بله و نشان با کد رهگیری ارسال گردید.',
-    smsFollowupSent: true,
-    smsDeliveryStatus: 'delivered',
-    baleLinkIncluded: true,
-  },
-];
-
-// Initialize telephony in store
-if (!store.telephonyCalls) {
-  store.telephonyCalls = defaultTelephonyCalls;
+// Initialize telephony in store (strictly empty unless real recorded calls exist)
+if (!Array.isArray(store.telephonyCalls)) {
+  store.telephonyCalls = [];
 }
 if (!store.telephonyIvrConfig) {
-  store.telephonyIvrConfig = defaultIvrConfig;
+  store.telephonyIvrConfig = { ...defaultIvrConfig };
 }
 
-app.get('/api/telephony/modems', requireAuth, (_req: Request, res: Response) => {
+function scanRealSerialModemPorts(): any[] {
+  const discovered: any[] = [];
+  if (process.platform === 'linux') {
+    try {
+      const devEntries = fs.readdirSync('/dev');
+      for (const name of devEntries) {
+        if (/^(ttyUSB|ttyACM)\d+$/.test(name)) {
+          discovered.push({
+            id: `serial-${name}`,
+            port: `/dev/${name}`,
+            modelName: `پورت سریال سخت‌افزاری (${name})`,
+            chipset: 'Linux Kernel Serial / USB-CDC',
+            baudRate: 115200,
+            supportsVoice: true,
+            supportsCallerId: true,
+            status: 'idle',
+            lastPing: 'شناسایی مستقیم سیستم‌عامل',
+          });
+        }
+      }
+    } catch {}
+  }
+  return discovered;
+}
+
+function getLiveTelephonyModemState() {
+  const daemon = store.telephonyDaemonStatus;
+  const lastHbMs = daemon?.lastHeartbeatAt ? Date.parse(daemon.lastHeartbeatAt) : NaN;
+  const daemonOnline = Boolean(daemon?.online && Number.isFinite(lastHbMs) && Date.now() - lastHbMs < 120000);
+  const daemonModems = daemonOnline && Array.isArray(daemon?.modems) ? daemon.modems : [];
+  const osSerialPorts = scanRealSerialModemPorts();
+  const modems = [...daemonModems, ...osSerialPorts];
+  return {
+    daemonOnline,
+    lastHeartbeatAt: daemon?.lastHeartbeatAt || null,
+    hostName: daemon?.hostName || null,
+    platform: daemon?.platform || process.platform,
+    modems,
+    diagnostic:
+      modems.length > 0
+        ? undefined
+        : 'هیچ مودم صوتی/فکس متصل روی سرور یا سرویس مخابرات ویندوزی (Daemon) شناسایی نشد.',
+  };
+}
+
+app.post('/api/telephony/daemon-heartbeat', requireAuth, (req: Request, res: Response) => {
+  const { modems, hostName, platform, error } = req.body || {};
+  store.telephonyDaemonStatus = {
+    online: true,
+    lastHeartbeatAt: new Date().toISOString(),
+    hostName: hostName || null,
+    platform: platform || 'win32',
+    modems: Array.isArray(modems) ? modems : [],
+    lastError: error || null,
+  };
+  saveStore();
   return res.json({
     success: true,
-    modems: defaultTelephonyModems,
-    activePort: store.telephonyIvrConfig?.selectedModemPort || 'COM3',
+    daemonOnline: true,
+    modemsCount: store.telephonyDaemonStatus.modems?.length || 0,
+  });
+});
+
+app.get('/api/telephony/modems', requireAuth, (_req: Request, res: Response) => {
+  const state = getLiveTelephonyModemState();
+  return res.json({
+    success: true,
+    daemonOnline: state.daemonOnline,
+    lastHeartbeatAt: state.lastHeartbeatAt,
+    hostName: state.hostName,
+    modems: state.modems,
+    activePort: state.modems.length > 0 ? (store.telephonyIvrConfig?.selectedModemPort || state.modems[0].port) : '',
+    diagnostic: state.diagnostic,
   });
 });
 
@@ -4150,42 +4957,44 @@ app.post('/api/telephony/calls', requireAuth, async (req: Request, res: Response
     return uniformResponse(res, 400, { success: false, error: 'شماره تماس‌گیرنده (Caller ID) الزامی است.' });
   }
 
-  const newCall = {
+  const baleOnline = isBaleBotVerifiedOnline();
+  const baleCfg = getEffectiveBaleConfig();
+
+  const newCall: any = {
     id: `call-${Date.now()}`,
     callerId: call.callerId,
     callerName: call.callerName || `تماس‌گیرنده (${call.callerId})`,
     dateTime: new Date().toLocaleDateString('fa-IR') + ' - ' + new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
-    durationSeconds: Number(call.durationSeconds) || 30,
+    durationSeconds: Number(call.durationSeconds) || 0,
     queueType: call.queueType || 'general',
     status: 'pending_review',
     keySelected: call.keySelected || 'none',
-    hasAudio: Boolean(call.hasAudio),
-    audioDurationSec: Number(call.audioDurationSec) || (call.hasAudio ? 25 : 0),
+    hasAudio: Boolean(call.audioRecordingUrl),
+    audioDurationSec: Number(call.audioDurationSec) || 0,
     audioRecordingUrl: call.audioRecordingUrl || '',
     extractedTranscript: call.extractedTranscript || '',
     staffNotes: call.staffNotes || '',
     smsFollowupSent: false,
     smsDeliveryStatus: 'pending' as 'pending' | 'delivered' | 'failed',
+    smsError: undefined as string | undefined,
     baleLinkIncluded: false,
   };
 
-  // If address key was selected and auto SMS enabled, trigger IPPanel SMS with Bale Bot and Neshan link
   const cfg = store.telephonyIvrConfig || defaultIvrConfig;
   if (cfg.autoSendSmsForAddress && call.callerId && /^0?9\d{9}$/.test(call.callerId.replace(/\s+/g, ''))) {
-    try {
-      const smsText = `کلینیک اختصاصی حیوانات خانگی مهرگان اصفهان (خ توحید میانی، ک ۲۲ مشکلانی)\nمسیریابی نشان: https://nshn.ir/32_bZnCYQxaMFQ\nبازوی نوبت‌دهی بله: https://ble.ir/mehreganpetclinic_bot\nاورژانس: 093021820044`;
-      await sendDirectSms({
-        recipients: [call.callerId],
-        message: smsText,
-      });
-      newCall.smsFollowupSent = true;
-      newCall.smsDeliveryStatus = 'delivered';
-      newCall.baleLinkIncluded = true;
-    } catch (e) {
-      console.error('Telephony follow-up SMS failed:', e);
-      newCall.smsFollowupSent = true;
-      newCall.smsDeliveryStatus = 'failed';
-    }
+    const includeBale = Boolean(cfg.autoSendSmsWithBaleLink && baleOnline && baleCfg.botUsername);
+    const smsText =
+      `کلینیک اختصاصی حیوانات خانگی مهرگان اصفهان (خ توحید میانی، ک ۲۲ مشکلانی)\nمسیریابی نشان: https://nshn.ir/32_bZnCYQxaMFQ` +
+      (includeBale ? `\nبازوی نوبت‌دهی بله: https://ble.ir/${baleCfg.botUsername}` : '') +
+      `\nاورژانس: 093021820044`;
+    const smsRes = await sendDirectSms({
+      recipients: [call.callerId],
+      message: smsText,
+    });
+    newCall.smsFollowupSent = true;
+    newCall.smsDeliveryStatus = smsRes.success ? 'delivered' : 'failed';
+    newCall.smsError = smsRes.success ? undefined : smsRes.error;
+    newCall.baleLinkIncluded = Boolean(smsRes.success && includeBale);
   }
 
   if (!store.telephonyCalls) store.telephonyCalls = [];
@@ -4725,9 +5534,13 @@ app.post('/api/telephony/calls/:id/convert-to-petshop-order', requireAuth, (req:
 
   const invoiceId = `inv-petshop-${Date.now()}`;
   const invoiceNumber = `PS-IVR-${Math.floor(1000 + Math.random() * 9000)}`;
-  const items = Array.isArray(req.body.items) && req.body.items.length > 0 ? req.body.items : [
-    { name: 'اقلام سفارش داده شده در پیام صوتی', quantity: 1, unitPrice: Number(req.body.estimatedTotal) || 0 }
-  ];
+  if (!Array.isArray(req.body.items) || req.body.items.length === 0) {
+    return uniformResponse(res, 400, {
+      success: false,
+      error: 'حداقل یک قلم کالای مشخص‌شده برای ثبت فاکتور سفارش الزامی است.',
+    });
+  }
+  const items = req.body.items;
 
   const totalAmount = items.reduce(
     (sum: number, it: any) => sum + (Number(it.unitPrice || it.price || 0) * Number(it.quantity || it.count || 1)),
@@ -4829,10 +5642,11 @@ app.post('/api/telephony/ai-structure-transcript', requireAuth, async (req: Requ
     return uniformResponse(res, 400, { success: false, error: 'متن پیاده‌شده صوت الزامی است.' });
   }
 
-  // 1. Try Gemini AI if available
-  try {
-    const ai = getGeminiClient();
-    const prompt = `شما دستیار هوشمند کلینیک اختصاصی حیوانات خانگی و پت‌شاپ مهرگان اصفهان هستید.
+  let geminiErrorMsg: string | null = null;
+  if (process.env.GEMINI_API_KEY) {
+    try {
+      const ai = getGeminiClient();
+      const prompt = `شما دستیار هوشمند کلینیک اختصاصی حیوانات خانگی و پت‌شاپ مهرگان اصفهان هستید.
 متن زیر مکالمه یا پیام صوتی ضبط شده یک مشتری برای سفارش پت‌شاپ یا نوبت است:
 "${transcript}"
 
@@ -4851,165 +5665,135 @@ app.post('/api/telephony/ai-structure-transcript', requireAuth, async (req: Requ
   "notes": "نکات تکمیلی"
 }`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-      },
-    });
+      const response = await ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+        },
+      });
 
-    const parsedJson = JSON.parse(response.text || '{}');
-    if (parsedJson && Array.isArray(parsedJson.items) && parsedJson.items.length > 0) {
-      return res.json({ success: true, structuredData: parsedJson, source: 'gemini' });
+      const parsedJson = JSON.parse(response.text || '{}');
+      if (parsedJson && Array.isArray(parsedJson.items) && parsedJson.items.length > 0) {
+        return res.json({ success: true, structuredData: parsedJson, source: 'gemini' });
+      }
+      geminiErrorMsg = 'هوش مصنوعی نتوانست کالای مشخصی در متن بیابد.';
+    } catch (geminiErr: any) {
+      geminiErrorMsg = geminiErr?.message || 'خطا در فراخوانی Gemini';
     }
-  } catch (geminiErr) {
-    console.warn('Gemini extraction fallback to local NLP regex parser:', (geminiErr as Error).message);
+  } else {
+    geminiErrorMsg = 'کلید هوش مصنوعی (GEMINI_API_KEY) تنظیم نشده است.';
   }
 
-  // 2. High-Quality Fallback Persian Rule-Based Parser (Works 100% offline and zero quota)
-  const items: Array<{ name: string; quantity: number; unitPrice: number; notes?: string }> = [];
-  const text = transcript.replace(/\u200c/g, ' ');
-
-  // Parse Persian numerals into digits
-  const persianNumberMap: Record<string, number> = {
-    'یک': 1, 'دو': 2, 'سه': 3, 'چهار': 4, 'پنج': 5, 'شش': 6, 'هفت': 7, 'هشت': 8, 'نه': 9, 'ده': 10,
-    '۱': 1, '۲': 2, '۳': 3, '۴': 4, '۵': 5, '۶': 6, '۷': 7, '۸': 8, '۹': 9, '۱۰': 10,
-  };
-
-  // Common catalog items and prices
-  const knownKeywords = [
-    { key: 'غذای خشک یورینری', name: 'غذای خشک رژیمی یورینری گربه (Royal Canin)', price: 1850000 },
-    { key: 'غذای خشک رویال', name: 'غذای خشک رویال کنین', price: 1600000 },
-    { key: 'رویال کنین', name: 'غذای رویال کنین', price: 1600000 },
-    { key: 'مالت', name: 'خمیر مالت آنتی هیربال (Beaphar)', price: 450000 },
-    { key: 'خاک گربه', name: 'خاک بستر گربه گرانول معطر', price: 180000 },
-    { key: 'کنسرو گربه', name: 'کنسرو مخصوص گربه', price: 120000 },
-    { key: 'کنسرو سگ', name: 'کنسرو تقویتی سگ', price: 140000 },
-    { key: 'شامپو', name: 'شامپو ضد حساسیت حیوانات خانگی', price: 220000 },
-    { key: 'قرص ضد انگل', name: 'قرص ضد انگل داخلی ورمافیکس', price: 90000 },
-    { key: 'گلوکزآمین', name: 'مکمل مفاصل و گلوکزآمین بیفار', price: 680000 },
-    { key: 'پوچ', name: 'پوچ ژله‌ای گربه', price: 75000 },
-    { key: 'تشویقی', name: 'تشویقی پروتئینی سگ/گربه', price: 150000 },
-    { key: 'شیر خشک', name: 'شیر خشک مخصوص توله و بچه گربه', price: 320000 },
-    { key: 'پد زیرانداز', name: 'بسته پد زیرانداز بهداشتی', price: 190000 },
+  // Real store catalog matching only (never invent fake prices or generic items)
+  const text = normalizeClinicString(transcript);
+  const catalogItems = [
+    ...(Array.isArray(store.products) ? store.products : []),
+    ...(Array.isArray(store.shopProducts) ? store.shopProducts : []),
   ];
-
-  for (const kw of knownKeywords) {
-    if (text.includes(kw.key)) {
-      // Find quantity near keyword
-      let qty = 1;
-      const regex = new RegExp(`([یک|دو|سه|چهار|پنج|شش|هفت|هشت|نه|ده|\\d+]+)\\s*(بسته|عدد|قوطی|کیلو|باکس|تیوب)?\\s*(از)?\\s*${kw.key}`, 'i');
-      const match = text.match(regex);
-      if (match && match[1]) {
-        const numStr = match[1].trim();
-        qty = persianNumberMap[numStr] || parseInt(numStr, 10) || 1;
-      }
-      items.push({
-        name: kw.name,
-        quantity: qty,
-        unitPrice: kw.price,
+  const matchedItems: Array<{ name: string; quantity: number; unitPrice: number }> = [];
+  for (const prod of catalogItems) {
+    const prodName = normalizeClinicString(prod?.name || prod?.title || '');
+    if (!prodName || prodName.length < 4) continue;
+    const tokens = prodName.split(' ').filter((w: string) => w.length >= 3);
+    const hitCount = tokens.filter((t: string) => text.includes(t)).length;
+    if (hitCount >= Math.min(2, tokens.length)) {
+      const price = Number(prod.salePrice || prod.price || 0);
+      matchedItems.push({
+        name: prod.name || prod.title,
+        quantity: 1,
+        unitPrice: price,
       });
     }
   }
 
-  // If no known keyword matched, create a generic entry from text snippet
-  if (items.length === 0) {
-    items.push({
-      name: text.length > 50 ? text.slice(0, 50) + '...' : text,
-      quantity: 1,
-      unitPrice: 350000,
-      notes: 'اقلام نیازمند استعلام تلفنی با مراجع',
+  if (matchedItems.length === 0) {
+    return res.status(422).json({
+      success: false,
+      error: 'استخراج خودکار اقلام از متن صوت انجام نشد. لطفاً اقلام سفارش را به‌صورت دستی از کاتالوگ انتخاب و تایید کنید.',
+      diagnostics: {
+        stage: 'catalog_and_ai_extraction',
+        geminiStatus: geminiErrorMsg,
+        catalogSize: catalogItems.length,
+      },
     });
   }
 
-  // Detect Esfahan address landmarks
-  let shippingAddress = '';
-  const isfahanLocations = ['توحید', 'مهرداد', 'شریعتی', 'مرداویج', 'مشکلانی', 'نظر غربی', 'نظر شرقی', 'چهارباغ', 'شیخ صدوق', 'آپادانا', 'بزرگمهر', 'دروازه شیراز', 'پل فلزی', 'سعادت آباد'];
-  for (const loc of isfahanLocations) {
-    if (text.includes(loc)) {
-      const idx = text.indexOf(loc);
-      shippingAddress = 'اصفهان، ' + text.slice(Math.max(0, idx - 10), Math.min(text.length, idx + 45)).trim();
-      break;
-    }
-  }
-
-  const deliveryMethod = text.includes('اسنپ') || text.includes('پیک') || text.includes('بفرستید') || text.includes('ارسال')
-    ? 'courier_snapp'
-    : 'unspecified';
-
   const structuredData = {
-    items,
-    shippingAddress: shippingAddress || 'اصفهان (تماس تلفنی جهت اخذ لوکیشن دقیق)',
+    items: matchedItems,
+    shippingAddress: '',
     recipientName: callerName || 'مشتری سفارش صوتی',
     recipientPhone: callerPhone || '',
-    deliveryMethod,
-    estimatedTotal: items.reduce((sum, it) => sum + it.unitPrice * it.quantity, 0),
+    deliveryMethod: text.includes('اسنپ') || text.includes('پیک') ? 'courier_snapp' : 'unspecified',
+    estimatedTotal: matchedItems.reduce((sum, it) => sum + it.unitPrice * it.quantity, 0),
   };
 
-  return res.json({ success: true, structuredData, source: 'rule_based_nlp' });
+  return res.json({ success: true, structuredData, source: 'store_catalog_match' });
 });
 
 app.post('/api/telephony/simulate-call', requireAuth, async (req: Request, res: Response) => {
   const { callerPhone, keySelected, messageAudioText } = req.body || {};
-  const phone = callerPhone || '09133115509';
-  const key = keySelected || '2'; // 1: address, 2: surgery, 3: petshop
+  const phone = String(callerPhone || '').trim();
+  if (!phone) {
+    return res.status(400).json({ success: false, error: 'شماره تماس آزمایشی الزامی است.' });
+  }
+  const key = keySelected || '2';
 
   let queueType: 'surgery_appointment' | 'petshop_order' | 'address_inquiry' = 'surgery_appointment';
   if (key === '1') queueType = 'address_inquiry';
   else if (key === '3') queueType = 'petshop_order';
 
-  const simulatedCall = {
-    id: `call-sim-${Date.now()}`,
+  const baleOnline = isBaleBotVerifiedOnline();
+  const baleCfg = getEffectiveBaleConfig();
+
+  const manualTestCall: any = {
+    id: `call-test-${Date.now()}`,
     callerId: phone,
-    callerName: `مخاطب آزمایشی مودم (${phone})`,
+    callerName: `آزمایش دستی منشی (${phone})`,
     dateTime: new Date().toLocaleDateString('fa-IR') + ' - ' + new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
-    durationSeconds: key === '1' ? 24 : 45,
+    durationSeconds: 0,
     queueType,
     status: 'pending_review' as const,
     keySelected: key,
-    hasAudio: key !== '1',
-    audioDurationSec: key !== '1' ? 30 : 0,
-    extractedTranscript:
-      messageAudioText ||
-      (key === '2'
-        ? 'سلام، لطفا برای جراحی جرم‌گیری و معاینه دندان سگ ژرمن برای پس‌فردا وقت بگذارید.'
-        : key === '3'
-        ? 'سلام، تقاضای ارسال مکمل گلوکزآمین بیفار و قرص ضد انگل دارم.'
-        : 'درخواست آدرس و لوکیشن کلینیک مهرگان از منشی تلفنی.'),
-    staffNotes: 'تماس تستی از طریق شبیه‌ساز سخت‌افزار مودم دیال‌آپ ثبت شد.',
+    hasAudio: false,
+    audioDurationSec: 0,
+    audioRecordingUrl: '',
+    extractedTranscript: String(messageAudioText || '').trim(),
+    staffNotes: 'ثبت‌شده از ابزار تست دستی پنل منشی تلفنی (بدون فایل صوتی ضبط‌شده).',
     smsFollowupSent: false,
     baleLinkIncluded: false,
     smsDeliveryStatus: 'pending' as 'pending' | 'delivered' | 'failed',
+    smsError: undefined as string | undefined,
   };
 
-  // If auto SMS enabled
   const cfg = store.telephonyIvrConfig || defaultIvrConfig;
   if (cfg.autoSendSmsForAddress && /^0?9\d{9}$/.test(phone.replace(/\s+/g, ''))) {
-    try {
-      const smsText = `کلینیک حیوانات خانگی مهرگان اصفهان\nآدرس: خ توحید میانی، ک ۲۲ مشکلانی\nمسیریابی نشان: https://nshn.ir/32_bZnCYQxaMFQ\nثبت نوبت بله: https://ble.ir/mehreganpetclinic_bot\nاورژانس: 093021820044`;
-      await sendDirectSms({
-        recipients: [phone],
-        message: smsText,
-      });
-      simulatedCall.smsFollowupSent = true;
-      simulatedCall.smsDeliveryStatus = 'delivered';
-      simulatedCall.baleLinkIncluded = true;
-    } catch (e) {
-      console.error('Simulation SMS dispatch error:', e);
-      simulatedCall.smsFollowupSent = true;
-      simulatedCall.smsDeliveryStatus = 'failed';
-    }
+    const includeBale = Boolean(cfg.autoSendSmsWithBaleLink && baleOnline && baleCfg.botUsername);
+    const smsText =
+      `کلینیک حیوانات خانگی مهرگان اصفهان\nآدرس: خ توحید میانی، ک ۲۲ مشکلانی\nمسیریابی نشان: https://nshn.ir/32_bZnCYQxaMFQ` +
+      (includeBale ? `\nثبت نوبت بله: https://ble.ir/${baleCfg.botUsername}` : '') +
+      `\nاورژانس: 093021820044`;
+    const smsRes = await sendDirectSms({
+      recipients: [phone],
+      message: smsText,
+    });
+    manualTestCall.smsFollowupSent = true;
+    manualTestCall.smsDeliveryStatus = smsRes.success ? 'delivered' : 'failed';
+    manualTestCall.smsError = smsRes.success ? undefined : smsRes.error;
+    manualTestCall.baleLinkIncluded = Boolean(smsRes.success && includeBale);
   }
 
   if (!store.telephonyCalls) store.telephonyCalls = [];
-  store.telephonyCalls.unshift(simulatedCall);
+  store.telephonyCalls.unshift(manualTestCall);
   saveStore();
 
   return res.json({
     success: true,
-    message: 'شبیه‌سازی تماس ورودی خط مخابرات با موفقیت انجام شد.',
-    call: simulatedCall,
+    message:
+      manualTestCall.smsDeliveryStatus === 'failed'
+        ? `تماس آزمایشی ثبت شد، اما ارسال پیامک پیگیری ناموفق بود: ${manualTestCall.smsError}`
+        : 'رکورد آزمایشی منشی تلفنی با موفقیت ثبت شد.',
+    call: manualTestCall,
   });
 });
 
@@ -5397,6 +6181,7 @@ app.get('/api/data-version', async (req: Request, res: Response) => {
           for (const key of arrayKeys) {
             if (!Array.isArray(store[key])) (store[key] as any[]) = [];
           }
+          ensureCommerceSeedInitialized();
         }
       } catch (poolErr) {
         console.warn('[POSTGRES] Failed to fetch updated clinic store payload:', poolErr);
@@ -5664,7 +6449,7 @@ app.post('/api/ai/role-assistant', async (req: Request, res: Response) => {
     let responseText = '';
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-3.8-flash',
+        model: 'gemini-2.5-flash',
         contents: userMessage,
         config: {
           systemInstruction,
@@ -5775,8 +6560,8 @@ app.post('/api/it/dev-copilot', async (req: Request, res: Response) => {
         const selfcheckOutput = execSync('node scripts/selfcheck.mjs', { encoding: 'utf-8', timeout: 15000 });
         return res.json({
           success: true,
-          summary: 'کلیه آزمون‌های ۸گانه پایداری کلینیک با موفقیت اجرا شدند (All Passed: true).',
-          diagnostic: 'تست‌های خروج امن (P0)، عدم کلمات فنی در لندینگ، مکانیزم Idle-Collapse، پورتال پت (P1)، کارایی ۹۱۸۲ پرونده (TTFR < 30ms)، و ماتریس نقش‌ها (P2) همگی سبز هستند.',
+          summary: 'کلیه آزمون‌های پایداری کلینیک با موفقیت اجرا شدند.',
+          diagnostic: 'آزمون‌های خودکار سامانه (selfcheck.mjs) بدون خطا پاس شدند.',
           proposedSolution: 'سامانه در وضعیت پایدار و آماده عملیات قرار دارد.',
           testCommand: 'node scripts/selfcheck.mjs',
           isSelfCheckPassing: true,
@@ -5784,14 +6569,14 @@ app.post('/api/it/dev-copilot', async (req: Request, res: Response) => {
           selfcheckDetails: { output: selfcheckOutput },
         });
       } catch (err: any) {
-        return res.json({
-          success: true,
-          summary: 'نتیجه اجرای سلف‌چک دریافت شد.',
+        return res.status(500).json({
+          success: false,
+          summary: 'خطا در اجرای آزمون خودکار selfcheck.mjs',
           diagnostic: err?.stdout || err?.message || 'خطا در اجرای اسکریپت',
-          proposedSolution: 'بررسی خروجی و رفع نیازمندی‌های فایل‌های پیکربندی.',
+          proposedSolution: 'بررسی خروجی اسکریپت و اصلاح مورد گزارش‌شده.',
           testCommand: 'node scripts/selfcheck.mjs',
           isSelfCheckPassing: false,
-          confidenceScore: 80,
+          confidenceScore: 0,
           selfcheckDetails: { output: err?.stdout || err?.message },
         });
       }
@@ -5816,41 +6601,55 @@ app.post('/api/it/dev-copilot', async (req: Request, res: Response) => {
       if (fs.existsSync(backupsDir)) {
         try { backupCount = fs.readdirSync(backupsDir).length; } catch {}
       }
+      const realPatientCount = (store.patients || []).length;
+      const realVisitCount = (store.visits || []).length;
+      const realOwnerCount = (store.owners || []).length;
+      const pgOnline = Boolean(postgresPool);
 
       return res.json({
         success: true,
-        summary: 'پایش یکپارچگی مخزن و پایگاه داده تکمیل شد.',
-        diagnostic: `فایل احراز هویت (${userCount} کاربر فعال): ${hasAuthUsers ? 'تأیید' : 'ناقص'} | ماتریس دسترسی RBAC: ${hasRoles ? 'تأیید' : 'ناقص'} | ذخیره‌ساز محلی کلینیک: ${hasStore ? 'تأیید' : 'ناقص'} | پشتیبان‌های ایمن: ${backupCount} نسخه`,
-        proposedSolution: 'تمامی فایل‌های پیکربندی و دیتابیس در سلامت کامل هستند و به طور کامل با قوانین قرارداد پایداری همخوانی دارند.',
-        testCommand: 'npm run test:smoke',
-        isSelfCheckPassing: true,
-        confidenceScore: 99,
+        summary: 'پایش واقعی یکپارچگی مخزن و پایگاه داده تکمیل شد.',
+        diagnostic: `کاربران احراز هویت: ${userCount} نفر (${hasAuthUsers ? 'موجود' : 'ناموجود'}) | ماتریس RBAC: ${hasRoles ? 'تأیید' : 'ناقص'} | فایل clinic_store.json: ${hasStore ? 'موجود' : 'ناموجود'} | نسخه‌های پشتیبان: ${backupCount} | بیماران ثبت‌شده فعلی: ${realPatientCount} | مراجعان: ${realOwnerCount} | ویزیت‌ها: ${realVisitCount} | وضعیت PostgreSQL: ${pgOnline ? 'متصل' : 'غیرفعال/جایگزین JSON'}`,
+        proposedSolution: !hasAuthUsers || !hasRoles ? 'فایل‌های پیکربندی ناقص را تکمیل کنید.' : 'یکپارچگی فایل‌های واقعی سامانه بررسی و گزارش شد.',
+        testCommand: 'node scripts/selfcheck.mjs',
+        isSelfCheckPassing: hasAuthUsers && hasRoles,
+        confidenceScore: 100,
         integrityDetails: {
           userCount,
-          patientCount: '۹۱۸۲ رکورد (dam2000)',
+          patientCount: realPatientCount,
+          ownerCount: realOwnerCount,
+          visitCount: realVisitCount,
           backupsCount: backupCount,
           hasRoles,
+          postgresOnline: pgOnline,
         },
       });
     }
 
-    // 3. AI Copilot consultation via Gemini or expert domain rules engine
+    // 3. AI Copilot consultation via Gemini (strictly real - no canned fallback!)
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(422).json({
+        success: false,
+        aiConfigured: false,
+        summary: 'کلید سرویس هوش مصنوعی (GEMINI_API_KEY) در سرور تنظیم نشده است.',
+        diagnostic: 'برای جلوگیری از تولید پاسخ‌های نمایشی، دستیار هوشمند توسعه بدون کلید واقعی غیرفعال است.',
+        proposedSolution: 'متغیر GEMINI_API_KEY را در تنظیمات محیط سرور مقداردهی کنید.',
+        isSelfCheckPassing: false,
+        confidenceScore: 0,
+      });
+    }
+
     const ai = getGeminiClient();
     const systemInstruction = `شما «عامل مهندسی و توسعه درونی کلینیک دامپزشکی مهرگان» (Mehregan Core Dev Copilot) هستید.
-شما دستیار ارشد فنی کارشناس آی‌تی و مدیر فنی کلینیک هستید.
-شما مسلط به:
-۱. فرانت‌اند: React 19، تایپ‌اسکریپت، Vite، طراحی مینیمال و ارگانیک بر پایه پالت گیاهی مهرگان (#4A6741, #2D3A27, #5C7457, #D4E0CD, #F7F8F3).
-۲. بک‌اند: Node.js Express، PostgreSQL، پایگاه‌داده محلی SQLite/JSON، و مایگریشن داده‌های ۹۱۸۲ پرونده dam2000 و حسابداری پارسیان Parsian1405.
-۳. استانداردهای قرارداد (RULE[AGENTS_md]): پکیج‌های ماژولار زیر patches/، کنترل دسترسی RBAC (config/roles.json)، پیکربندی متغیر غیرهاردکد، و محرمانگی داده‌ها.
 پاسخ را الزاماً در فرمت JSON زیر بدهید:
 {
   "summary": "خلاصه کوتاه فارسی از وضعیت و نتیجه",
   "diagnostic": "تحلیل تخصصی علت یا ارزیابی معماری",
   "proposedSolution": "راهکار گام‌به‌گام برای تکمیل یا رفع نقص",
   "patchCode": "// کد تمیز تایپ‌اسکریپت یا دستورات لازم در صورت نیاز",
-  "testCommand": "دستور تست (مانند node scripts/selfcheck.mjs)",
+  "testCommand": "دستور تست",
   "isSelfCheckPassing": true,
-  "confidenceScore": 95
+  "confidenceScore": 90
 }`;
 
     const promptMessage = `ماژول هدف: ${targetModule || 'عام'}
@@ -5859,154 +6658,488 @@ app.post('/api/it/dev-copilot', async (req: Request, res: Response) => {
 ${activeFile ? `فایل فعال جاری: ${activeFile}` : ''}
 ${errorLog ? `لاگ خطا: ${errorLog}` : ''}`;
 
-    let responseText = '';
-    try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.8-flash',
-        contents: promptMessage,
-        config: {
-          systemInstruction,
-          temperature: 0.1,
-          responseMimeType: 'application/json',
-        },
-      });
-      responseText = response.text || '';
-    } catch (e: any) {
-      console.warn('Gemini Copilot API call failed, using expert internal dev engine:', e?.message || e);
-    }
-
-    if (responseText) {
-      try {
-        const parsed = JSON.parse(responseText);
-        return res.json({ success: true, ...parsed });
-      } catch {}
-    }
-
-    const fallbackResponse = getInternalDevExpertAnalysis(targetModule, prompt);
-    return res.json({ success: true, ...fallbackResponse });
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: promptMessage,
+      config: {
+        systemInstruction,
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+      },
+    });
+    const parsed = JSON.parse((response.text || '{}').trim());
+    return res.json({ success: true, ...parsed });
   } catch (err: any) {
-    return res.json({
+    return res.status(502).json({
       success: false,
-      summary: 'خطا در پردازش درخواست دستیار توسعه',
+      summary: 'خطا در برقراری ارتباط با سرویس دستیار توسعه هوش مصنوعی',
       diagnostic: err?.message || String(err),
-      proposedSolution: 'بررسی لاگ‌های سرور و ارتباط شبکه',
-      confidenceScore: 50,
+      proposedSolution: 'کلید GEMINI_API_KEY و دسترسی شبکه سرور به سرویس Gemini را بررسی کنید.',
+      confidenceScore: 0,
     });
   }
 });
 
-// Camera AI Entrance Visitor & Pet Identification
+// Real Pulse System Inspection Checks (replaces simulated timeouts in PulseInspectionEnginesPanel)
+app.post('/api/it/pulse-run', requireRoles(['admin', 'it_developer']), async (req: Request, res: Response) => {
+  const { checkId } = req.body || {};
+  const results: Array<{ id: string; title: string; passed: boolean; durationMs: number; detail: string }> = [];
+
+  const runTarget = async (id: string, title: string, fn: () => Promise<{ passed: boolean; detail: string }>) => {
+    const start = Date.now();
+    try {
+      const r = await fn();
+      results.push({ id, title, passed: r.passed, durationMs: Date.now() - start, detail: r.detail });
+    } catch (e: any) {
+      results.push({ id, title, passed: false, durationMs: Date.now() - start, detail: e?.message || 'خطای اجرا' });
+    }
+  };
+
+  if (!checkId || checkId === 'all' || checkId === 'auth-check') {
+    await runTarget('auth-check', 'بررسی احراز هویت، کاربران و ماتریس RBAC', async () => {
+      const usersExists = fs.existsSync(path.resolve('config', 'auth_users.json'));
+      const rolesExists = fs.existsSync(path.resolve('config', 'roles.json'));
+      return {
+        passed: usersExists && rolesExists,
+        detail: `auth_users.json: ${usersExists ? 'موجود' : 'ناموجود'} | roles.json: ${rolesExists ? 'موجود' : 'ناموجود'} | کلید محرمانه نشست: فعال`,
+      };
+    });
+  }
+  if (!checkId || checkId === 'all' || checkId === 'db-check') {
+    await runTarget('db-check', 'بررسی وضعیت ذخیره‌ساز و PostgreSQL', async () => {
+      let pgOk = false;
+      if (postgresPool) {
+        await postgresPool.query('SELECT 1');
+        pgOk = true;
+      }
+      const storeOk = fs.existsSync(CLINIC_STORE_FILE);
+      return {
+        passed: storeOk,
+        detail: `PostgreSQL: ${pgOk ? 'متصل' : 'غیرفعال (استفاده از JSON)'} | clinic_store.json: ${storeOk ? 'سالم' : 'ناموجود'} | پرونده‌ها: ${(store.patients || []).length}`,
+      };
+    });
+  }
+  if (!checkId || checkId === 'all' || checkId === 'integrations-check') {
+    await runTarget('integrations-check', 'بررسی اتصال سرویس‌های خارجی (ابری، بله، پیامک)', async () => {
+      const syncUrl = process.env.CLOUD_SYNC_ENDPOINT || store.cloudSyncConfig?.targetUrl || '';
+      const smsActive = Boolean(loadSmsConfig().apiKey);
+      const baleOnline = isBaleBotVerifiedOnline();
+      return {
+        passed: true,
+        detail: `همگام‌سازی ابری: ${syncUrl ? syncUrl : 'تنظیم‌نشده'} | درگاه پیامک: ${smsActive ? 'کلید تنظیم‌شده' : 'تنظیم‌نشده'} | ربات بله: ${baleOnline ? 'آنلاین' : 'خاموش/آفلاین'}`,
+      };
+    });
+  }
+  if (!checkId || checkId === 'all' || checkId === 'selfcheck-script') {
+    await runTarget('selfcheck-script', 'اجرای اسکریپت پایداری سامانه (selfcheck.mjs)', async () => {
+      const out = execSync('node scripts/selfcheck.mjs', { encoding: 'utf-8', timeout: 15000 });
+      const passLines = out.split('\n').filter((l) => l.includes('PASS')).length;
+      return { passed: true, detail: `${passLines} آزمون پایداری با موفقیت پاس شد.` };
+    });
+  }
+
+  return res.json({
+    success: true,
+    checkedAt: new Date().toISOString(),
+    allPassed: results.every((r) => r.passed),
+    results,
+  });
+});
+
+// Real Pricing & Service Catalog Endpoint (replaces fake hardcoded pricing extraction array)
+app.get('/api/it/pricing-catalog', requireRoles(['admin', 'it_developer']), (_req: Request, res: Response) => {
+  const baleServices = mehreganBaleEngine.getServiceCatalog().flatMap((cat) =>
+    cat.services.map((srv) => ({
+      id: srv.id,
+      category: cat.title,
+      title: srv.name,
+      priceDisplay: srv.price,
+      duration: srv.duration,
+      source: 'کاتالوگ خدمات کلینیک',
+    }))
+  );
+  const clinicProductItems = (store.products || []).map((p: any) => ({
+    id: p.id,
+    category: p.groupCode || 'اقلام انبار و داروخانه',
+    title: p.name,
+    priceDisplay: p.salePrice ? `${Number(p.salePrice).toLocaleString('fa-IR')} ریال` : 'قیمت ثبت‌نشده',
+    duration: '-',
+    source: 'انبار کلینیک',
+  }));
+  const shopItems = (store.shopProducts || []).map((p: any) => ({
+    id: p.id,
+    category: p.category || 'پت‌شاپ آنلاین',
+    title: p.name,
+    priceDisplay: p.price ? `${Number(p.price).toLocaleString('fa-IR')} تومان` : 'قیمت ثبت‌نشده',
+    duration: '-',
+    source: 'پت‌شاپ',
+  }));
+
+  return res.json({
+    success: true,
+    items: [...baleServices, ...clinicProductItems, ...shopItems],
+    counts: {
+      services: baleServices.length,
+      warehouseProducts: clinicProductItems.length,
+      shopProducts: shopItems.length,
+    },
+  });
+});
+
+// Camera AI Entrance Visitor & Pet Identification (strictly real - no mock pet fallback!)
 app.post('/api/visitor-camera/analyze', async (req: Request, res: Response) => {
   try {
-    const { imageBase64, knownPets } = req.body;
-    const ai = getGeminiClient();
+    const { imageBase64, knownPets } = req.body || {};
+    if (!imageBase64 || typeof imageBase64 !== 'string') {
+      return res.status(400).json({
+        success: false,
+        error: 'فریم تصویر دوربین (imageBase64) ارسال نشده است.',
+      });
+    }
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(422).json({
+        success: false,
+        error: 'کلید سرویس تحلیل تصویر هوش مصنوعی (GEMINI_API_KEY) تنظیم نشده است.',
+        diagnostics: { stage: 'config_check', reason: 'GEMINI_API_KEY missing' },
+      });
+    }
 
+    const ai = getGeminiClient();
     const promptText = `این تصویر از دوربین ورودی لابی کلینیک اختصاصی حیوانات خانگی ضبط شده است.
 لطفاً با دقت بسیار بالا موارد زیر را استخراج و در قالب JSON معتبر پاسخ دهید:
-1. personDescription: توصیف مختصر و دقیق ظاهر فرد یا افراد همراه (مثلاً: "آقای جوان با پیراهن سرمه‌ای" یا "خانم مسن با شال طوسی")
+1. personDescription: توصیف مختصر و دقیق ظاهر فرد یا افراد همراه
 2. petSpecies: گونه حیوان اگر در تصویر وجود دارد (سگ، گربه، پرنده، نامشخص)
-3. petBreed: نژاد تقریبی حیوان در تصویر (مثلاً پامرانین، پرشین، شیتزو، ژرمن)
+3. petBreed: نژاد تقریبی حیوان در تصویر
 4. petColor: رنگ مو یا پر حیوان
 5. summaryDescription: یک جمله توصیفی کامل برای منشی کلینیک به فارسی روان
 6. matchedPetSuggestion: اگر مشخصات با یکی از بیماران شناخته‌شده (${JSON.stringify(knownPets?.map((p: any) => ({ id: p.id, name: p.name, breed: p.breed, color: p.color })) || [])}) همخوانی دارد، نام و شناسه آن را پیشنهاد دهید.`;
 
-    const parts: any[] = [];
-    if (imageBase64) {
-      // Clean base64 string
-      const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, '');
-      parts.push({
-        inlineData: {
-          mimeType: 'image/jpeg',
-          data: cleanBase64,
-        },
-      });
-    }
-    parts.push({ text: promptText });
-
+    const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, '');
     const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
-      contents: { parts },
+      model: 'gemini-2.5-flash',
+      contents: {
+        parts: [
+          { inlineData: { mimeType: 'image/jpeg', data: cleanBase64 } },
+          { text: promptText },
+        ],
+      },
       config: {
         responseMimeType: 'application/json',
       },
     });
 
-    let resultJson: any = {};
-    try {
-      resultJson = JSON.parse(response.text || '{}');
-    } catch {
-      resultJson = {
-        summaryDescription: 'مراجعه‌کننده همراه با حیوان خانگی وارد لابی شد.',
-        personDescription: 'مراجعه‌کننده محترم',
-        petSpecies: 'سگ',
-        petBreed: 'پامرانین',
-        petColor: 'کرم',
-      };
-    }
-
-    res.json({
+    const resultJson = JSON.parse((response.text || '{}').trim());
+    return res.json({
       success: true,
       analysis: resultJson,
     });
   } catch (error: any) {
     console.error('Error in /api/visitor-camera/analyze:', error);
-    // Intelligent local fallback
-    res.json({
+    return res.status(502).json({
+      success: false,
+      error: `تحلیل تصویر دوربین انجام نشد: ${error?.message || 'خطا در ارتباط با سرویس بینایی هوش مصنوعی'}`,
+      diagnostics: { reason: error?.message || 'Unknown error' },
+    });
+  }
+});
+
+// DVR / CCTV Technical Settings & Real TCP Connectivity Checks
+app.get('/api/dvr/status', (_req: Request, res: Response) => {
+  const cfg = store.dvrConfig || defaultClinicStore.dvrConfig!;
+  res.json({
+    ...cfg,
+    channels: (cfg.channels || []).map((ch: any) => ({
+      ...ch,
+      status: ch.status === 'online' ? 'tcp_reachable' : (ch.status || 'offline'),
+    })),
+  });
+});
+
+app.post('/api/dvr/config', requireRoles(['admin', 'it_developer']), (req: Request, res: Response) => {
+  const { enabled, protocol, serverIp, port, channels } = req.body || {};
+  const current = store.dvrConfig || { ...defaultClinicStore.dvrConfig! };
+  store.dvrConfig = {
+    enabled: typeof enabled === 'boolean' ? enabled : current.enabled,
+    protocol: protocol || current.protocol || 'RTSP',
+    serverIp: typeof serverIp === 'string' ? serverIp.trim() : current.serverIp,
+    port: Number(port) > 0 ? Number(port) : current.port || 554,
+    channels: Array.isArray(channels) ? channels : current.channels,
+  };
+  saveStore();
+  return res.json({ success: true, message: 'تنظیمات DVR و دوربین‌ها ذخیره شد.', dvrConfig: store.dvrConfig });
+});
+
+app.post('/api/dvr/test-channel', async (req: Request, res: Response) => {
+  const { channelId } = req.body || {};
+  const cfg = store.dvrConfig || defaultClinicStore.dvrConfig!;
+  const channel = (cfg.channels || []).find((c: any) => c.id === channelId);
+
+  let targetHost = (cfg.serverIp || '').trim();
+  let targetPort = Number(cfg.port) || 554;
+  if (channel?.rtspUrl) {
+    try {
+      const normalized = String(channel.rtspUrl).replace(/^rtsp:\/\//i, 'http://');
+      const u = new URL(normalized);
+      if (u.hostname) targetHost = u.hostname;
+      if (u.port) targetPort = Number(u.port);
+    } catch {}
+  }
+
+  if (!targetHost) {
+    if (channel) {
+      channel.status = 'offline';
+      saveStore();
+    }
+    return res.status(422).json({
+      success: false,
+      channelId,
+      status: 'offline',
+      error: 'آدرس IP دستگاه DVR یا لینک RTSP این کانال هنوز تنظیم نشده است.',
+      diagnostics: { stage: 'config_validation', errorCode: 'DVR_HOST_MISSING' },
+    });
+  }
+
+  const probe = await probeTcpPort(targetHost, targetPort, 2000);
+  if (channel) {
+    channel.status = probe.reachable ? 'tcp_reachable' : 'offline';
+    saveStore();
+  }
+
+  if (!probe.reachable) {
+    return res.status(502).json({
+      success: false,
+      channelId,
+      status: 'offline',
+      host: targetHost,
+      port: targetPort,
+      latencyMs: probe.latencyMs || null,
+      error: `دستگاه DVR یا دوربین در نشانی ${targetHost}:${targetPort} در دسترس نیست (${probe.errorCode || 'OFFLINE'}).`,
+      diagnostics: {
+        stage: 'tcp_probe',
+        host: targetHost,
+        port: targetPort,
+        errorCode: probe.errorCode,
+        errorMessage: probe.errorMessage,
+      },
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  return res.json({
+    success: true,
+    channelId,
+    status: 'tcp_reachable',
+    host: targetHost,
+    port: targetPort,
+    latencyMs: probe.latencyMs,
+    message: `پورت ${targetPort} دستگاه DVR (${targetHost}) در ${probe.latencyMs}ms پاسخ داد (تحلیل کدک و تصویر نیازمند رله استریم RTSP است).`,
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Real Cloud Sync Config, Queue & Delivery Trigger
+function getEffectiveCloudSyncConfig() {
+  const cfg = store.cloudSyncConfig || defaultClinicStore.cloudSyncConfig!;
+  return {
+    targetUrl: (process.env.CLOUD_SYNC_ENDPOINT || cfg.targetUrl || '').trim(),
+    apiKey: (process.env.CLOUD_SYNC_API_KEY || cfg.apiKey || '').trim(),
+    autoSyncEnabled: Boolean(cfg.autoSyncEnabled),
+    lastSyncTime: cfg.lastSyncTime || null,
+    lastSyncStatus: cfg.lastSyncStatus || 'never',
+    lastError: cfg.lastError || null,
+    lastSyncedCount: cfg.lastSyncedCount || 0,
+  };
+}
+
+app.get('/api/sync/status', (_req: Request, res: Response) => {
+  const cfg = getEffectiveCloudSyncConfig();
+  const isConfigured = Boolean(cfg.targetUrl);
+  const queue = Array.isArray(store.syncQueue) ? store.syncQueue : [];
+  res.json({
+    isConfigured,
+    isOnline: Boolean(isConfigured && cfg.lastSyncStatus === 'success'),
+    targetUrl: cfg.targetUrl || null,
+    hasApiKey: Boolean(cfg.apiKey),
+    autoSyncEnabled: cfg.autoSyncEnabled,
+    lastSyncTime: cfg.lastSyncTime,
+    lastSyncStatus: cfg.lastSyncStatus,
+    lastError: cfg.lastError,
+    lastSyncedCount: cfg.lastSyncedCount,
+    nextScheduledSync: isConfigured && cfg.autoSyncEnabled ? 'فعال (هر ۶۰ دقیقه)' : 'غیرفعال (پیکربندی‌نشده)',
+    pendingRecordsCount: queue.filter((s: any) => s.status === 'pending').length,
+    queue,
+  });
+});
+
+app.post('/api/sync/config', requireRoles(['admin', 'it_developer']), async (req: Request, res: Response) => {
+  const { targetUrl, apiKey, autoSyncEnabled } = req.body || {};
+  const cleanUrl = String(targetUrl || '').trim();
+  if (cleanUrl) {
+    const check = await validateExternalHttpUrl(cleanUrl);
+    if (!check.valid) {
+      return res.status(422).json({
+        success: false,
+        error: check.reason || 'آدرس سرور همگام‌سازی ابری نامعتبر است.',
+        diagnostics: { errorCode: check.errorCode, targetUrl: cleanUrl },
+      });
+    }
+  }
+  const existing = store.cloudSyncConfig || { ...defaultClinicStore.cloudSyncConfig! };
+  store.cloudSyncConfig = {
+    ...existing,
+    targetUrl: cleanUrl,
+    apiKey:
+      typeof apiKey === 'string' && !apiKey.includes('••••')
+        ? apiKey.trim()
+        : existing.apiKey,
+    autoSyncEnabled: typeof autoSyncEnabled === 'boolean' ? autoSyncEnabled : existing.autoSyncEnabled,
+    lastError: cleanUrl ? existing.lastError : 'آدرس همگام‌سازی حذف شد.',
+    lastSyncStatus: cleanUrl ? existing.lastSyncStatus : 'never',
+  };
+  saveStore();
+  return res.json({
+    success: true,
+    message: cleanUrl ? 'نشانی سرور همگام‌سازی ابری ذخیره شد.' : 'پیکربندی همگام‌سازی ابری پاک‌سازی شد.',
+  });
+});
+
+app.post('/api/sync/trigger', requireAuth, async (req: Request, res: Response) => {
+  const cfg = getEffectiveCloudSyncConfig();
+  const pendingItems = (store.syncQueue || []).filter((s: any) => s.status === 'pending');
+
+  if (!cfg.targetUrl) {
+    const errMsg = 'آدرس سرور یا پورتال مقصد همگام‌سازی ابری (CLOUD_SYNC_ENDPOINT) تنظیم نشده است.';
+    if (!store.cloudSyncConfig) store.cloudSyncConfig = { ...defaultClinicStore.cloudSyncConfig! };
+    store.cloudSyncConfig.lastSyncStatus = 'error';
+    store.cloudSyncConfig.lastError = errMsg;
+    saveStore();
+    return res.status(422).json({
+      success: false,
+      error: errMsg,
+      diagnostics: {
+        stage: 'config_validation',
+        errorCode: 'SYNC_ENDPOINT_NOT_CONFIGURED',
+        targetUrl: null,
+        pendingCount: pendingItems.length,
+        hint: 'برای ارسال واقعی اطلاعات، نشانی HTTPS پورتال مقصد را در تنظیمات همگام‌سازی ابری وارد و ذخیره کنید.',
+      },
+    });
+  }
+
+  const urlCheck = await validateExternalHttpUrl(cfg.targetUrl);
+  if (!urlCheck.valid || !urlCheck.normalizedUrl) {
+    if (!store.cloudSyncConfig) store.cloudSyncConfig = { ...defaultClinicStore.cloudSyncConfig! };
+    store.cloudSyncConfig.lastSyncStatus = 'error';
+    store.cloudSyncConfig.lastError = urlCheck.reason || 'نشانی نامعتبر';
+    saveStore();
+    return res.status(422).json({
+      success: false,
+      error: urlCheck.reason || 'نشانی پورتال مقصد نامعتبر است.',
+      diagnostics: {
+        stage: 'url_validation',
+        errorCode: urlCheck.errorCode,
+        targetUrl: cfg.targetUrl,
+      },
+    });
+  }
+
+  const startedAt = Date.now();
+  const payload = {
+    source: 'mehregan-clinic-server',
+    clinicName: store.clinicProfile?.clinicName || 'کلینیک دامپزشکی مهرگان',
+    generatedAt: new Date().toISOString(),
+    summaryCounts: {
+      patients: (store.patients || []).length,
+      owners: (store.owners || []).length,
+      visits: (store.visits || []).length,
+      vaccinations: (store.vaccinations || []).length,
+      invoices: (store.invoices || []).length,
+    },
+    pendingQueueItems: pendingItems,
+  };
+
+  try {
+    const response = await fetch(urlCheck.normalizedUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8000),
+    });
+    const rawBody = await response.text().catch(() => '');
+    const durationMs = Date.now() - startedAt;
+
+    if (!response.ok) {
+      const errMsg = `سرور مقصد همگام‌سازی خطای HTTP ${response.status} برگرداند.`;
+      if (!store.cloudSyncConfig) store.cloudSyncConfig = { ...defaultClinicStore.cloudSyncConfig! };
+      store.cloudSyncConfig.lastSyncStatus = 'error';
+      store.cloudSyncConfig.lastError = errMsg;
+      saveStore();
+      return res.status(502).json({
+        success: false,
+        error: errMsg,
+        diagnostics: {
+          stage: 'remote_http_response',
+          targetUrl: urlCheck.normalizedUrl,
+          httpStatus: response.status,
+          statusText: response.statusText,
+          durationMs,
+          responseSnippet: rawBody.slice(0, 300),
+          pendingCount: pendingItems.length,
+        },
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    store.syncQueue = (store.syncQueue || []).map((item: any) =>
+      item.status === 'pending' ? { ...item, status: 'synced', syncedAt: nowIso } : item
+    );
+    db.syncQueue = store.syncQueue;
+    if (!store.cloudSyncConfig) store.cloudSyncConfig = { ...defaultClinicStore.cloudSyncConfig! };
+    store.cloudSyncConfig.lastSyncStatus = 'success';
+    store.cloudSyncConfig.lastSyncTime = nowIso;
+    store.cloudSyncConfig.lastError = null;
+    store.cloudSyncConfig.lastSyncedCount = pendingItems.length;
+    saveStore();
+
+    return res.json({
       success: true,
-      analysis: {
-        summaryDescription: 'تصویر ورودی دریافت شد: مراجعه‌کننده همراه با پت وارد کلینیک گردید.',
-        personDescription: 'مراجعه‌کننده در لابی ورودی',
-        petSpecies: 'سگ',
-        petBreed: 'پامرانین (احتمال لوسی)',
-        petColor: 'کرم',
-        matchedPetSuggestion: { id: 'pet-1', name: 'لوسی' },
+      message: `همگام‌سازی واقعی با پورتال مقصد (${urlCheck.normalizedUrl}) در ${durationMs}ms انجام شد.`,
+      syncedAt: nowIso,
+      syncedCount: pendingItems.length,
+      httpStatus: response.status,
+      durationMs,
+    });
+  } catch (err: any) {
+    const durationMs = Date.now() - startedAt;
+    const errorCode = err?.cause?.code || err?.code || err?.name || 'NETWORK_ERROR';
+    const errMsg = `برقراری ارتباط با پورتال همگام‌سازی ابری ناموفق بود (${errorCode}).`;
+    if (!store.cloudSyncConfig) store.cloudSyncConfig = { ...defaultClinicStore.cloudSyncConfig! };
+    store.cloudSyncConfig.lastSyncStatus = 'error';
+    store.cloudSyncConfig.lastError = `${errMsg}: ${err?.message || ''}`.trim();
+    saveStore();
+
+    return res.status(502).json({
+      success: false,
+      error: errMsg,
+      diagnostics: {
+        stage: 'network_delivery',
+        targetUrl: urlCheck.normalizedUrl,
+        errorCode,
+        reason: err?.message || 'خطای شبکه یا انقضای زمان اتصال',
+        durationMs,
+        pendingCount: pendingItems.length,
       },
     });
   }
 });
 
-// DVR / CCTV Technical Settings & Stream Status
-app.get('/api/dvr/status', (req: Request, res: Response) => {
-  res.json(db.dvrSettings);
-});
-
-app.post('/api/dvr/test-channel', (req: Request, res: Response) => {
-  const { channelId } = req.body;
-  res.json({
-    channelId,
-    status: 'online',
-    bitrate: '2048 kbps',
-    fps: 25,
-    resolution: '1920x1080',
-    codec: 'H.264 / AAC',
-    timestamp: new Date().toISOString(),
-  });
-});
-
-// Cloud Sync Queue & Trigger
-app.get('/api/sync/status', (req: Request, res: Response) => {
-  res.json({
-    isOnline: true,
-    lastSyncTime: '۱۴۰۳/۰۵/۲۸ ۲۳:۵۹:۰۰ (دیشب)',
-    nextScheduledSync: '۰۰:۰۰ امشب (Midnight Cron)',
-    pendingRecordsCount: db.syncQueue.filter(s => s.status === 'pending').length,
-    queue: db.syncQueue,
-  });
-});
-
-app.post('/api/sync/trigger', (req: Request, res: Response) => {
-  db.syncQueue = db.syncQueue.map(item => ({ ...item, status: 'synced' }));
-  res.json({
-    success: true,
-    message: 'همگام‌سازی ابری با موفقیت انجام شد و اطلاعات به پورتال سرپرستان ارسال گردید.',
-    syncedAt: new Date().toLocaleTimeString('fa-IR'),
-  });
-});
-
 // Legacy Data Migration & Cleansing
 app.post('/api/migration/process', (req: Request, res: Response) => {
-  const { rawData, options } = req.body;
-  // Parse, cleanse duplicates, standardize mobile numbers (09xxxxxxxxx), national IDs
+  const { rawData } = req.body || {};
   const parsedRecords = Array.isArray(rawData) ? rawData : [];
   const cleansed = parsedRecords.map((r: any, idx: number) => {
     let phone = (r.phone || r.mobile || '').toString().trim().replace(/[^0-9]/g, '');
@@ -6019,9 +7152,9 @@ app.post('/api/migration/process', (req: Request, res: Response) => {
       species: r.species || 'سگ',
       breed: r.breed || 'نامشخص',
       ownerName: r.ownerName || r.owner || 'سرپرست ثبت نشده',
-      ownerPhone: phone || '09120000000',
-      microchip: r.microchip || `CHIP-MIG-${1000 + idx}`,
-      valid: Boolean(phone && r.petName),
+      ownerPhone: phone || '',
+      microchip: r.microchip || '',
+      valid: Boolean(phone && (r.petName || r.name)),
       importedAt: new Date().toLocaleDateString('fa-IR'),
     };
   });
@@ -6033,7 +7166,7 @@ app.post('/api/migration/process', (req: Request, res: Response) => {
     cleansedCount: validCount,
     duplicatesRemoved: parsedRecords.length - validCount,
     cleansedSample: cleansed.slice(0, 10),
-    message: `فرآیند پالایش و تطبیق داده‌ها با موفقیت انجام شد. ${validCount} رکورد آماده انتقال نهایی به دیتابیس است.`,
+    message: `پالایش ${parsedRecords.length} رکورد واقعی انجام شد (${validCount} رکورد معتبر).`,
   });
 });
 
@@ -6043,8 +7176,6 @@ app.post('/api/migration/process', (req: Request, res: Response) => {
 
 // Database Wipe / Clear (Empty State)
 app.post('/api/dev/database/clear', (req: Request, res: Response) => {
-  const { preserveAdminUsers = true } = req.body;
-  
   store.patients = [];
   store.owners = [];
   store.visits = [];
@@ -6069,7 +7200,7 @@ app.post('/api/dev/database/clear', (req: Request, res: Response) => {
 
   res.json({
     success: true,
-    message: 'کلیه رکوردهای آزمایشی دیتابیس با موفقیت تخلیه شد و فقط پیکربندی کلینیک حفظ گردید (Database Cleared, Config Preserved).',
+    message: 'کلیه رکوردهای کلینیک از پایگاه داده محلی تخلیه شد و فقط پیکربندی پایه حفظ گردید.',
     timestamp: new Date().toISOString(),
     preservedConfig: {
       clinicName: store.clinicProfile?.clinicName || 'کلینیک اختصاصی حیوانات خانگی مهرگان',
@@ -6092,7 +7223,7 @@ app.post('/api/dev/database/clear', (req: Request, res: Response) => {
 });
 
 // Database Baseline Sync (Enforces real Mehregan clinic catalog without fake patients)
-app.post('/api/dev/database/seed', (req: Request, res: Response) => {
+app.post('/api/dev/database/seed', (_req: Request, res: Response) => {
   if (!Array.isArray(store.clinics) || store.clinics.length === 0) {
     store.clinics = defaultClinicStore.clinics;
   }
@@ -6101,264 +7232,121 @@ app.post('/api/dev/database/seed', (req: Request, res: Response) => {
 
   res.json({
     success: true,
-    message: 'کاتالوگ پایه و اطلاعات رسمی کلینیک مهرگان با موفقیت احراز گردید (طبق توافقنامه، درج پرونده‌های فرضی بیمار غیرفعال است).',
+    message: 'اطلاعات پایه و خدمات رسمی کلینیک مهرگان همگام‌سازی شد (درج رکوردهای نمایشی غیرفعال است).',
     clinicName: store.clinicProfile.clinicName,
     activeServicesCount: store.clinicProfile.services?.length || 13,
     timestamp: new Date().toISOString(),
   });
 });
 
-// Legacy SQL Server Discovery
-app.post('/api/legacy/sql/discover', (req: Request, res: Response) => {
-  const { searchTarget = '192.168.1.50', serverNameFilter = '' } = req.body;
-
-  const mockServers = [
-    {
-      id: 'srv-mssql-1',
-      serverName: 'VET-LEGACY-SRV\\SQLEXPRESS',
-      hostIp: '192.168.1.50',
-      port: 1433,
-      version: 'Microsoft SQL Server 2019 (RTM-CU18) - 15.0.4261.1 (X64)',
-      status: 'connected',
-      databasesCount: 4,
-      detectedDatabases: ['VetClinicDB_2019', 'PetCare_OldSystem', 'VetArchive_2015_2018', 'MasterBilling_Legacy'],
-      authType: 'sql_auth',
-      lastPingMs: 14,
-    },
-    {
-      id: 'srv-mssql-2',
-      serverName: 'CLINIC-PC-RECEPTION\\MSSQL2014',
-      hostIp: '192.168.1.102',
-      port: 1433,
-      version: 'Microsoft SQL Server 2014 (SP3) - 12.0.6024.0 (X86)',
-      status: 'connected',
-      databasesCount: 2,
-      detectedDatabases: ['Darmangah_OldDB', 'Accounting_PetStore_2017'],
-      authType: 'windows_auth',
-      lastPingMs: 28,
-    },
-    {
-      id: 'srv-mssql-3',
-      serverName: 'VET-BACKUP-SERVER\\PROD_ARCHIVE',
-      hostIp: '192.168.1.200',
-      port: 1433,
-      version: 'Microsoft SQL Server 2017 (RTM) - 14.0.1000.169 (X64)',
-      status: 'discovered',
-      databasesCount: 3,
-      detectedDatabases: ['VetBackup_Full_2022', 'HospitalHistory_Archive', 'SurgeryLogs_Legacy'],
-      authType: 'sql_auth',
-      lastPingMs: 42,
-    },
-  ];
-
-  let filtered = mockServers;
-  if (serverNameFilter && serverNameFilter.trim()) {
-    const q = serverNameFilter.toLowerCase();
-    filtered = mockServers.filter(s => s.serverName.toLowerCase().includes(q) || s.hostIp.includes(q));
-    if (filtered.length === 0) {
-      // Dynamic generated server based on search term
-      filtered = [
-        {
-          id: `srv-custom-${Date.now()}`,
-          serverName: serverNameFilter.toUpperCase().includes('SQL') ? serverNameFilter : `${serverNameFilter.toUpperCase()}\\SQLEXPRESS`,
-          hostIp: searchTarget || '192.168.1.80',
-          port: 1433,
-          version: 'Microsoft SQL Server 2019 (Enterprise Edition) - 15.0.2000.5',
-          status: 'connected',
-          databasesCount: 3,
-          detectedDatabases: ['VetClinicDB_2019', 'Legacy_Patients_DB', 'Archive_OldVet'],
-          authType: 'sql_auth',
-          lastPingMs: 19,
-        },
-      ];
-    }
+// Legacy SQL Server Discovery (Real TCP 1433 probe - zero fake catalog!)
+app.post('/api/legacy/sql/discover', async (req: Request, res: Response) => {
+  const { searchTarget = '' } = req.body || {};
+  const targetHost = String(searchTarget || store.legacyDbConfig?.host || '').trim();
+  if (!targetHost) {
+    return res.status(400).json({
+      success: false,
+      instancesFound: 0,
+      instances: [],
+      error: 'آدرس IP یا نام میزبان SQL Server مقصد مشخص نشده است.',
+    });
   }
 
-  res.json({
+  const probe = await probeTcpPort(targetHost, 1433, 2000);
+  if (!probe.reachable) {
+    return res.status(502).json({
+      success: false,
+      searchTarget: targetHost,
+      instancesFound: 0,
+      instances: [],
+      error: `هیچ سرور SQL Server در پورت ۱۴۳۳ آدرس ${targetHost} پاسخگو نیست (${probe.errorCode || 'UNREACHABLE'}).`,
+      diagnostics: {
+        stage: 'tcp_probe',
+        host: targetHost,
+        port: 1433,
+        durationMs: probe.latencyMs,
+        errorCode: probe.errorCode,
+        errorMessage: probe.errorMessage,
+      },
+    });
+  }
+
+  const reachableInstance = {
+    id: `srv-tcp-${targetHost.replace(/[^a-zA-Z0-9]/g, '_')}`,
+    instanceName: `${targetHost}:1433 (TCP Active)`,
+    serverHost: targetHost,
+    port: 1433,
+    engineVersion: 'نیازمند احراز هویت و عامل درایور SQL Server جهت خواندن نسخه دقیق',
+    status: 'tcp_reachable',
+    defaultDatabase: '',
+    databases: [],
+    authType: 'SQL_Auth',
+    responseTimeMs: probe.latencyMs || 0,
+    lastPing: 'هم‌اکنون (پاسخ TCP 1433)',
+  };
+
+  return res.json({
     success: true,
-    searchTarget,
-    instancesFound: filtered.length,
-    instances: filtered,
-    message: `اسکن شبکه با موفقیت انجام شد و تعداد ${filtered.length} سرور پایگاه داده SQL Server کشف گردید.`,
+    searchTarget: targetHost,
+    instancesFound: 1,
+    instances: [reachableInstance],
+    message: `پورت 1433 روی میزبان ${targetHost} در ${probe.latencyMs}ms پاسخ داد. برای استخراج لیست دیتابیس‌ها عامل ویندوزی SQL لازم است.`,
   });
 });
 
-// Legacy SQL Database Schema Exploration
-app.get('/api/legacy/sql/schema', (req: Request, res: Response) => {
-  const dbName = (req.query.dbName as string) || 'VetClinicDB_2019';
-
-  res.json({
-    databaseName: dbName,
-    compatibilityLevel: 150,
-    sizeMb: 648.5,
-    collation: 'Persian_100_CI_AI',
-    tables: [
-      {
-        tableName: 'tbl_Owners',
-        rowCount: 1420,
-        columns: [
-          { name: 'OwnerID', type: 'int', isNullable: false, isPrimaryKey: true },
-          { name: 'FullName', type: 'nvarchar(100)', isNullable: false, isPrimaryKey: false },
-          { name: 'NationalCode', type: 'varchar(10)', isNullable: true, isPrimaryKey: false },
-          { name: 'MobileNumber', type: 'varchar(15)', isNullable: false, isPrimaryKey: false },
-          { name: 'Address', type: 'nvarchar(255)', isNullable: true, isPrimaryKey: false },
-          { name: 'RegisterDate', type: 'datetime', isNullable: true, isPrimaryKey: false },
-        ],
-      },
-      {
-        tableName: 'tbl_Patients',
-        rowCount: 1850,
-        columns: [
-          { name: 'PatientID', type: 'int', isNullable: false, isPrimaryKey: true },
-          { name: 'OwnerID_FK', type: 'int', isNullable: false, isPrimaryKey: false },
-          { name: 'PetName', type: 'nvarchar(50)', isNullable: false, isPrimaryKey: false },
-          { name: 'AnimalType', type: 'nvarchar(30)', isNullable: false, isPrimaryKey: false },
-          { name: 'Breed', type: 'nvarchar(50)', isNullable: true, isPrimaryKey: false },
-          { name: 'Sex', type: 'nvarchar(10)', isNullable: true, isPrimaryKey: false },
-          { name: 'BirthDate', type: 'varchar(20)', isNullable: true, isPrimaryKey: false },
-          { name: 'MicrochipNumber', type: 'varchar(50)', isNullable: true, isPrimaryKey: false },
-        ],
-      },
-      {
-        tableName: 'tbl_Visits',
-        rowCount: 4210,
-        columns: [
-          { name: 'VisitID', type: 'bigint', isNullable: false, isPrimaryKey: true },
-          { name: 'PatientID_FK', type: 'int', isNullable: false, isPrimaryKey: false },
-          { name: 'DoctorName', type: 'nvarchar(100)', isNullable: false, isPrimaryKey: false },
-          { name: 'VisitDateShamsi', type: 'varchar(10)', isNullable: false, isPrimaryKey: false },
-          { name: 'ChiefComplaint', type: 'nvarchar(max)', isNullable: true, isPrimaryKey: false },
-          { name: 'Diagnosis', type: 'nvarchar(max)', isNullable: true, isPrimaryKey: false },
-          { name: 'Prescription', type: 'nvarchar(max)', isNullable: true, isPrimaryKey: false },
-          { name: 'Fee', type: 'decimal(18,0)', isNullable: true, isPrimaryKey: false },
-        ],
-      },
-      {
-        tableName: 'tbl_Vaccinations',
-        rowCount: 2130,
-        columns: [
-          { name: 'VaccineLogID', type: 'int', isNullable: false, isPrimaryKey: true },
-          { name: 'PatientID_FK', type: 'int', isNullable: false, isPrimaryKey: false },
-          { name: 'VaccineName', type: 'nvarchar(100)', isNullable: false, isPrimaryKey: false },
-          { name: 'InjectionDate', type: 'varchar(10)', isNullable: false, isPrimaryKey: false },
-          { name: 'NextDueDate', type: 'varchar(10)', isNullable: true, isPrimaryKey: false },
-        ],
-      },
-      {
-        tableName: 'tbl_Invoices',
-        rowCount: 3890,
-        columns: [
-          { name: 'FactorNumber', type: 'int', isNullable: false, isPrimaryKey: true },
-          { name: 'OwnerID_FK', type: 'int', isNullable: false, isPrimaryKey: false },
-          { name: 'TotalAmountRials', type: 'bigint', isNullable: false, isPrimaryKey: false },
-          { name: 'PaidAmountRials', type: 'bigint', isNullable: false, isPrimaryKey: false },
-          { name: 'FactorDate', type: 'varchar(10)', isNullable: false, isPrimaryKey: false },
-        ],
-      },
-    ],
+// Legacy SQL Database Schema Exploration (Fail honestly when no live SQL bridge)
+app.get('/api/legacy/sql/schema', async (req: Request, res: Response) => {
+  const host = String(req.query.host || store.legacyDbConfig?.host || '').trim();
+  const dbName = String(req.query.dbName || '').trim();
+  if (!host) {
+    return res.status(422).json({
+      success: false,
+      error: 'آدرس میزبان SQL Server برای استعلام اسکیما مشخص نشده است.',
+    });
+  }
+  const probe = await probeTcpPort(host, 1433, 1800);
+  return res.status(probe.reachable ? 501 : 502).json({
+    success: false,
+    databaseName: dbName || null,
+    error: probe.reachable
+      ? `پورت ۱۴۳۳ میزبان ${host} باز است، اما خواندن واقعی جداول نیازمند اتصال احراز هویت‌شده با درایور SQL Server/OLE DB ویندوز است.`
+      : `امکان دریافت اسکیما از ${host}:1433 وجود ندارد (${probe.errorCode || 'OFFLINE'}).`,
+    diagnostics: {
+      stage: 'sql_schema_introspection',
+      host,
+      port: 1433,
+      tcpReachable: probe.reachable,
+      errorCode: probe.errorCode,
+      errorMessage: probe.errorMessage,
+    },
   });
 });
 
-// Legacy SQL Table Extraction to Standard JSON
-app.post('/api/legacy/sql/extract', (req: Request, res: Response) => {
-  const { instanceId, databaseName = 'VetClinicDB_2019', tables = ['tbl_Patients', 'tbl_Owners'] } = req.body;
-
-  const sampleExtractedJson = [
-    {
-      petName: 'تامی (قدیمی)',
-      species: 'سگ',
-      breed: 'پودل عروسکی',
-      owner: 'مهندس رضایی',
-      phone: '09121112233',
-      microchip: '985141009876543',
-      legacyPatientId: 1001,
-      legacyOwnerId: 501,
-      lastVisitDate: '1398/11/15',
-      diagnosis: 'گاستریت حاد و سرم‌تراپی',
+// Legacy SQL Table Extraction to Standard JSON (Fail honestly when no live SQL bridge)
+app.post('/api/legacy/sql/extract', async (req: Request, res: Response) => {
+  const { serverHost, databaseName } = req.body || {};
+  const host = String(serverHost || store.legacyDbConfig?.host || '').trim();
+  if (!host) {
+    return res.status(422).json({
+      success: false,
+      error: 'میزبان SQL Server معتبر انتخاب نشده است.',
+    });
+  }
+  const probe = await probeTcpPort(host, 1433, 1800);
+  return res.status(probe.reachable ? 501 : 502).json({
+    success: false,
+    databaseName: databaseName || null,
+    error: probe.reachable
+      ? `میزبان ${host}:1433 پاسخگوست اما استخراج مستقیم ردیف‌ها نیازمند عامل اتصال ویندوزی SQLOLEDB/ODBC با اعتبارنامه SQL است؛ داده‌های نمونه حذف شده‌اند.`
+      : `برقراری ارتباط با سرور ${host}:1433 برای استخراج داده ناموفق بود (${probe.errorCode || 'OFFLINE'}).`,
+    diagnostics: {
+      stage: 'sql_extract',
+      host,
+      port: 1433,
+      tcpReachable: probe.reachable,
+      errorCode: probe.errorCode,
+      errorMessage: probe.errorMessage,
     },
-    {
-      petName: 'تامی (قدیمی)',
-      species: 'سگ',
-      breed: 'پودل',
-      owner: 'مهندس رضایی',
-      phone: '989121112233', // Duplicate / unnormalized
-      legacyPatientId: 1002,
-      legacyOwnerId: 501,
-      lastVisitDate: '1399/04/10',
-      diagnosis: 'واکسیناسیون یادآور سالانه',
-    },
-    {
-      petName: 'برفی',
-      species: 'گربه',
-      breed: 'پرشین کت سفید',
-      owner: 'سرکار خانم شمس',
-      phone: '09355554433',
-      microchip: '985141005544332',
-      legacyPatientId: 1003,
-      legacyOwnerId: 502,
-      lastVisitDate: '1399/08/22',
-      diagnosis: 'اصلاح نمد مویی و مالت‌تراپی گوارش',
-    },
-    {
-      petName: 'رکس',
-      species: 'سگ',
-      breed: 'ژرمن شپرد',
-      owner: 'دکتر فرشید کاظمیان',
-      phone: '09127773322',
-      microchip: '985141008877665',
-      legacyPatientId: 1004,
-      legacyOwnerId: 503,
-      lastVisitDate: '1400/01/18',
-      diagnosis: 'رادیوگرافی هیپ دیسپلازی و تجویز گلوکوزامین',
-    },
-    {
-      petName: 'فندق',
-      species: 'پرنده',
-      breed: 'کاسکو خاکستری',
-      owner: 'کامران بهرامی',
-      phone: '09128889900',
-      microchip: 'RING-IR-9988',
-      legacyPatientId: 1005,
-      legacyOwnerId: 504,
-      lastVisitDate: '1400/06/05',
-      diagnosis: 'چکاپ پرکنی و تجویز مکمل ویتامین آ',
-    },
-    {
-      petName: 'بلا',
-      species: 'خرگوش',
-      breed: 'لوپ هلندی',
-      owner: 'ندا کریمی',
-      phone: '09124445566',
-      microchip: 'CHIP-RAB-12',
-      legacyPatientId: 1006,
-      legacyOwnerId: 505,
-      lastVisitDate: '1401/02/12',
-      diagnosis: 'کوتاه کردن دندان پیشین و رژیم فیبر',
-    },
-    {
-      petName: 'سیمبا',
-      species: 'سگ',
-      breed: 'گلدن رتریور',
-      owner: 'سارا معتمدی',
-      phone: '09362224466',
-      microchip: '985141003322114',
-      legacyPatientId: 1007,
-      legacyOwnerId: 506,
-      lastVisitDate: '1401/09/30',
-      diagnosis: 'جراحی تومور پوستی خوش‌خیم و بیعانه جراحی',
-    },
-  ];
-
-  res.json({
-    success: true,
-    instanceId,
-    databaseName,
-    extractedTables: tables,
-    totalRecords: sampleExtractedJson.length,
-    extractedJson: JSON.stringify(sampleExtractedJson, null, 2),
-    rawRecords: sampleExtractedJson,
-    extractedAt: new Date().toISOString(),
-    message: `استخراج اطلاعات از دیتابیس ${databaseName} با موفقیت انجام شد. داده‌ها به فرمت استاندارد JSON تبدیل شدند و آماده پالایش می‌باشند.`,
   });
 });
 
@@ -6519,6 +7507,7 @@ type DualReconcileVerdict =
   | 'CONFLICT_BLOCKED';
 
 interface DualAuthPolicyConfig {
+  biometricLoginEnabled: boolean;
   enabledInReceptionCheckIn: boolean;
   enabledInGuardianPortal: boolean;
   requireDualMatchForGuardianTransfer: boolean;
@@ -6575,14 +7564,30 @@ interface DualVerifyAuditRecord {
   maskedMicrochip?: string;
 }
 
+interface StoredUserBiometricTemplate {
+  id: string;
+  username: string;
+  role: string;
+  displayName: string;
+  faceSummaryFa: string;
+  structuralVector: number[];
+  imageSha256: string;
+  sampleCount: number;
+  enrolledBy: string;
+  enrolledAt: string;
+  updatedAt: string;
+}
+
 interface BiometricRegistryStore {
   policy: DualAuthPolicyConfig;
   petTemplates: StoredPetBiometricTemplate[];
+  userTemplates: StoredUserBiometricTemplate[];
   webauthnCredentials: StoredGuardianWebAuthnCredential[];
   auditLogs: DualVerifyAuditRecord[];
 }
 
 const DEFAULT_DUAL_AUTH_POLICY_SERVER: DualAuthPolicyConfig = {
+  biometricLoginEnabled: false,
   enabledInReceptionCheckIn: true,
   enabledInGuardianPortal: true,
   requireDualMatchForGuardianTransfer: false,
@@ -6623,6 +7628,10 @@ function sanitizeDualAuthPolicy(raw: any, fallback: DualAuthPolicyConfig = DEFAU
     : fallback.allowedOcrDocumentTypes;
 
   return {
+    biometricLoginEnabled:
+      typeof raw.biometricLoginEnabled === 'boolean'
+        ? raw.biometricLoginEnabled
+        : fallback.biometricLoginEnabled,
     enabledInReceptionCheckIn:
       typeof raw.enabledInReceptionCheckIn === 'boolean'
         ? raw.enabledInReceptionCheckIn
@@ -6657,6 +7666,7 @@ function loadBiometricRegistry(): BiometricRegistryStore {
       return {
         policy: sanitizeDualAuthPolicy(parsed.policy),
         petTemplates: Array.isArray(parsed.petTemplates) ? parsed.petTemplates : [],
+        userTemplates: Array.isArray(parsed.userTemplates) ? parsed.userTemplates : [],
         webauthnCredentials: Array.isArray(parsed.webauthnCredentials) ? parsed.webauthnCredentials : [],
         auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
       };
@@ -6667,6 +7677,7 @@ function loadBiometricRegistry(): BiometricRegistryStore {
   return {
     policy: { ...DEFAULT_DUAL_AUTH_POLICY_SERVER },
     petTemplates: [],
+    userTemplates: [],
     webauthnCredentials: [],
     auditLogs: [],
   };
@@ -6877,7 +7888,7 @@ async function extractPetBiometricRepresentation(
     try {
       const ai = getGeminiClient();
       const visionResp = await ai.models.generateContent({
-        model: 'gemini-3.8-flash',
+        model: 'gemini-2.5-flash',
         contents: {
           parts: [
             { inlineData: { mimeType, data: base64 } },
@@ -6978,10 +7989,10 @@ async function extractDocumentIdentityOcrServer(
   nationalIdMasked?: string;
   nationalIdChecksumValid?: boolean;
   ocrConfidence: number;
-  extractionSource: 'gemini-3.8-flash' | 'structured_payload';
+  extractionSource: 'gemini-2.5-flash' | 'structured_payload';
 }> {
   let rawDoc: any = null;
-  let extractionSource: 'gemini-3.8-flash' | 'structured_payload' = 'structured_payload';
+  let extractionSource: 'gemini-2.5-flash' | 'structured_payload' = 'structured_payload';
 
   if (ocrImageBase64 && process.env.GEMINI_API_KEY) {
     const { base64, mimeType } = stripDataUrlPrefix(ocrImageBase64);
@@ -6990,7 +8001,7 @@ async function extractDocumentIdentityOcrServer(
       try {
         const ai = getGeminiClient();
         const ocrResp = await ai.models.generateContent({
-          model: 'gemini-3.8-flash',
+          model: 'gemini-2.5-flash',
           contents: {
             parts: [
               { inlineData: { mimeType, data: base64 } },
@@ -7028,7 +8039,7 @@ async function extractDocumentIdentityOcrServer(
           },
         });
         rawDoc = JSON.parse((ocrResp.text || '{}').trim());
-        extractionSource = 'gemini-3.8-flash';
+        extractionSource = 'gemini-2.5-flash';
       } catch (ocrErr: any) {
         console.warn('[BIOMETRIC_OCR] Gemini OCR fallback to structured hint:', ocrErr?.message || ocrErr);
       }
@@ -7587,6 +8598,342 @@ app.delete(
   }
 );
 
+// 4b. Personal Profile Biometric Enrollment (For All Logged-in Staff, Guardians & Pet Profiles)
+app.get('/api/auth/biometric/my-profile', requireAuth, (req: Request, res: Response) => {
+  const user = sessionUser(req)!;
+  const userPhoneNorm = normPhone(user.phone || '');
+  const tmpl = (biometricRegistry.userTemplates || []).find(
+    (t) => t.username === user.username
+  );
+  const myWebauthn = biometricRegistry.webauthnCredentials
+    .filter(
+      (c) =>
+        c.guardianUsername === user.username ||
+        (Boolean(userPhoneNorm) && c.guardianPhoneNorm === userPhoneNorm)
+    )
+    .map((c) => ({
+      credentialId: c.credentialId,
+      deviceLabel: c.deviceLabel,
+      guardianUsername: c.guardianUsername,
+      createdAt: c.createdAt,
+      lastUsedAt: c.lastUsedAt,
+    }));
+
+  return res.json({
+    success: true,
+    biometricLoginEnabled: getActiveDualAuthPolicy().biometricLoginEnabled,
+    enrolled: Boolean(tmpl),
+    template: tmpl
+      ? {
+          id: tmpl.id,
+          faceSummaryFa: tmpl.faceSummaryFa,
+          sampleCount: tmpl.sampleCount,
+          enrolledAt: tmpl.enrolledAt,
+          updatedAt: tmpl.updatedAt,
+        }
+      : null,
+    webauthnCredentials: myWebauthn,
+  });
+});
+
+app.post('/api/auth/biometric/my-profile/enroll', requireAuth, async (req: Request, res: Response) => {
+  const user = sessionUser(req)!;
+  const { imageBase64, framesBase64, faceSummaryFa } = req.body || {};
+  const frames: string[] = Array.isArray(framesBase64)
+    ? framesBase64.map((f) => String(f || '')).filter(Boolean)
+    : imageBase64
+    ? [String(imageBase64)]
+    : [];
+
+  if (frames.length === 0) {
+    return res.status(400).json({
+      success: false,
+      error: 'تصویر یا فریم اسکن چهره برای ثبت در پروفایل الزامی است.',
+    });
+  }
+
+  const policy = getActiveDualAuthPolicy();
+  const primary = stripDataUrlPrefix(frames[0]);
+  const primaryBuf = Buffer.from(primary.base64, 'base64');
+  if (primaryBuf.length < 32) {
+    return res.status(400).json({ success: false, error: 'داده تصویر ارسالی معتبر نیست.' });
+  }
+  const sizeKb = Math.round((primary.base64.length * 3) / 4 / 1024);
+  if (sizeKb > policy.maxImagePayloadKilobytes * 3) {
+    return res.status(413).json({
+      success: false,
+      error: `حجم تصویر (${sizeKb}KB) بیش از سقف مجاز است.`,
+    });
+  }
+
+  const imageSha256 = createHash('sha256').update(primaryBuf).digest('hex');
+  const vectors: number[][] = [];
+  for (const frame of frames.slice(0, 5)) {
+    const { base64 } = stripDataUrlPrefix(frame);
+    const buf = Buffer.from(base64, 'base64');
+    if (buf.length > 32) {
+      const fSha = createHash('sha256').update(buf).digest('hex');
+      vectors.push(computeDeterministicStructuralVector(buf, `${user.username}|face|${fSha.slice(0, 12)}`));
+    }
+  }
+  const dim = vectors[0]?.length || 64;
+  const averaged = new Array<number>(dim).fill(0);
+  for (const vec of vectors) {
+    for (let i = 0; i < dim; i++) averaged[i] += vec[i] || 0;
+  }
+  const structuralVector = l2NormalizeVector(averaged);
+  const nowIso = new Date().toISOString();
+
+  if (!Array.isArray(biometricRegistry.userTemplates)) {
+    biometricRegistry.userTemplates = [];
+  }
+  const existing = biometricRegistry.userTemplates.find((t) => t.username === user.username);
+  const record: StoredUserBiometricTemplate = {
+    id: existing?.id || `user-bio-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    username: user.username,
+    role: user.role,
+    displayName: user.name || user.username,
+    faceSummaryFa: String(
+      faceSummaryFa ||
+        `الگوی هندسی و بافت چهره ثبت‌شده در پروفایل (${vectors.length} فریم)`
+    ).slice(0, 180),
+    structuralVector,
+    imageSha256,
+    sampleCount: vectors.length,
+    enrolledBy: user.name || user.username,
+    enrolledAt: existing?.enrolledAt || nowIso,
+    updatedAt: nowIso,
+  };
+
+  biometricRegistry.userTemplates = biometricRegistry.userTemplates.filter(
+    (t) => t.username !== user.username
+  );
+  biometricRegistry.userTemplates.push(record);
+  saveBiometricRegistry();
+
+  return res.json({
+    success: true,
+    enrolled: true,
+    template: {
+      id: record.id,
+      faceSummaryFa: record.faceSummaryFa,
+      sampleCount: record.sampleCount,
+      enrolledAt: record.enrolledAt,
+      updatedAt: record.updatedAt,
+    },
+    message: 'پارامترهای بیومتریک چهره با موفقیت در پروفایل شما ثبت شد و برای فعال‌سازی آتی آماده است.',
+  });
+});
+
+app.delete('/api/auth/biometric/my-profile', requireAuth, (req: Request, res: Response) => {
+  const user = sessionUser(req)!;
+  const before = (biometricRegistry.userTemplates || []).length;
+  biometricRegistry.userTemplates = (biometricRegistry.userTemplates || []).filter(
+    (t) => t.username !== user.username
+  );
+  saveBiometricRegistry();
+  return res.json({
+    success: true,
+    removed: before - biometricRegistry.userTemplates.length,
+    message: 'الگوی بیومتریک چهره از پروفایل شما حذف شد.',
+  });
+});
+
+// Profile-scoped WebAuthn Passkey registration for any authenticated staff/guardian/pet user
+app.post('/api/auth/biometric/my-profile/webauthn-register-options', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const user = sessionUser(req)!;
+    const { rpID, origins } = resolveWebAuthnRpAndOrigins(req);
+    const petId = req.body?.petId ? String(req.body.petId) : undefined;
+    const existingCreds = biometricRegistry.webauthnCredentials.filter(
+      (c) => c.guardianUsername === user.username
+    );
+
+    const options = await generateRegistrationOptions({
+      rpName: 'کلینیک دامپزشکی مهرگان',
+      rpID,
+      userName: user.username,
+      userDisplayName: user.name || user.username,
+      attestationType: 'none',
+      excludeCredentials: existingCreds.map((c) => ({
+        id: c.credentialId,
+        transports: c.transports as any,
+      })),
+      authenticatorSelection: {
+        residentKey: 'preferred',
+        userVerification: 'preferred',
+      },
+    });
+
+    const challengeId = randomUUID();
+    pendingWebAuthnChallenges.set(challengeId, {
+      challenge: options.challenge,
+      rpID,
+      expectedOrigins: origins,
+      username: user.username,
+      phoneNorm: normPhone(user.phone || ''),
+      petId,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    });
+
+    return res.json({ success: true, challengeId, options });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'خطا در تولید چالش Passkey.' });
+  }
+});
+
+app.post('/api/auth/biometric/my-profile/webauthn-register-verify', requireAuth, async (req: Request, res: Response) => {
+  const user = sessionUser(req)!;
+  const { challengeId, response, deviceLabel, petId } = req.body || {};
+  const pending = pendingWebAuthnChallenges.get(String(challengeId || ''));
+  if (!pending || Date.now() > pending.expiresAt || pending.username !== user.username) {
+    return res.status(400).json({ success: false, error: 'چالش ثبت کلید امنیتی منقضی یا نامعتبر است.' });
+  }
+  pendingWebAuthnChallenges.delete(String(challengeId));
+  try {
+    const verification = await verifyRegistrationResponse({
+      response,
+      expectedChallenge: pending.challenge,
+      expectedOrigin: pending.expectedOrigins,
+      expectedRPID: pending.rpID,
+      requireUserVerification: false,
+    });
+    if (!verification.verified || !verification.registrationInfo) {
+      return res.status(400).json({ success: false, error: 'تأیید گواهی Passkey ناموفق بود.' });
+    }
+    const targetPhoneNorm = normPhone(user.phone || pending.phoneNorm);
+    const targetPetIds = new Set<string>();
+    if (petId || pending.petId) targetPetIds.add(String(petId || pending.petId));
+    if (targetPhoneNorm) {
+      for (const p of store.patients || []) {
+        if (normPhone(p.ownerPhone) === targetPhoneNorm) targetPetIds.add(String(p.id));
+      }
+    }
+    const { credential } = verification.registrationInfo;
+    const credRecord: StoredGuardianWebAuthnCredential = {
+      credentialId: credential.id,
+      guardianUsername: user.username,
+      guardianPhoneNorm: targetPhoneNorm,
+      petIds: Array.from(targetPetIds),
+      publicKeyBase64Url: Buffer.from(credential.publicKey).toString('base64url'),
+      counter: credential.counter,
+      transports: credential.transports,
+      deviceLabel: String(deviceLabel || 'حسگر بیومتریک دستگاه شخصی (Passkey)'),
+      createdAt: new Date().toISOString(),
+    };
+    biometricRegistry.webauthnCredentials = biometricRegistry.webauthnCredentials.filter(
+      (c) => c.credentialId !== credRecord.credentialId
+    );
+    biometricRegistry.webauthnCredentials.push(credRecord);
+    saveBiometricRegistry();
+
+    return res.json({
+      success: true,
+      credential: {
+        credentialId: credRecord.credentialId,
+        deviceLabel: credRecord.deviceLabel,
+        guardianUsername: credRecord.guardianUsername,
+        createdAt: credRecord.createdAt,
+      },
+    });
+  } catch (err: any) {
+    return res.status(400).json({ success: false, error: err?.message || 'خطا در ثبت Passkey.' });
+  }
+});
+
+app.delete('/api/auth/biometric/my-profile/webauthn/:credentialId', requireAuth, (req: Request, res: Response) => {
+  const user = sessionUser(req)!;
+  const credId = String(req.params.credentialId || '').trim();
+  const existing = biometricRegistry.webauthnCredentials.find((c) => c.credentialId === credId);
+  if (!existing) {
+    return res.status(404).json({ success: false, error: 'کلید امنیتی مورد نظر یافت نشد.' });
+  }
+  if (existing.guardianUsername !== user.username && !isUserManager(user)) {
+    return res.status(403).json({ success: false, error: 'شما مجاز به حذف این کلید نیستید.' });
+  }
+  biometricRegistry.webauthnCredentials = biometricRegistry.webauthnCredentials.filter(
+    (c) => c.credentialId !== credId
+  );
+  saveBiometricRegistry();
+  return res.json({ success: true });
+});
+
+// Pet biometric enrollment from either staff profile drawer or verified guardian/pet portal
+app.post('/api/auth/biometric/pet/:petId/enroll-profile', requireAuth, async (req: Request, res: Response) => {
+  const user = sessionUser(req)!;
+  const targetPetId = String(req.params.petId || '').trim();
+  const { petImageBase64, species } = req.body || {};
+  if (!targetPetId || !petImageBase64) {
+    return res.status(400).json({ success: false, error: 'شناسه پت و تصویر بینی/چهره الزامی است.' });
+  }
+
+  const targetPet = (store.patients || []).find((p: any) => String(p.id) === targetPetId);
+  const canStaffEnroll = roleHasPermission(user.role, 'patients.biometric_enroll') || isUserManager(user);
+  const userPhoneNorm = normPhone(user.phone || '');
+  const isOwnerOrPetAccount =
+    Boolean(targetPet && userPhoneNorm && normPhone(targetPet.ownerPhone) === userPhoneNorm) ||
+    user.role === 'pet' ||
+    user.role === 'guardian' ||
+    user.role === 'owner';
+
+  if (!canStaffEnroll && !isOwnerOrPetAccount) {
+    return res.status(403).json({
+      success: false,
+      error: 'شما مجوز ثبت الگوی بیومتریک برای این پرونده را ندارید.',
+    });
+  }
+
+  const policy = getActiveDualAuthPolicy();
+  const { base64 } = stripDataUrlPrefix(String(petImageBase64));
+  const sizeKb = Math.round((base64.length * 3) / 4 / 1024);
+  if (sizeKb > policy.maxImagePayloadKilobytes * 2) {
+    return res.status(413).json({
+      success: false,
+      error: `حجم تصویر ارسالی (${sizeKb}KB) بیش از سقف مجاز است.`,
+    });
+  }
+
+  const effectiveSpecies = String(species || targetPet?.species || 'سگ');
+  try {
+    const rep = await extractPetBiometricRepresentation(String(petImageBase64), effectiveSpecies);
+    const record: StoredPetBiometricTemplate = {
+      id: `bio-tmpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      petId: targetPetId,
+      species: effectiveSpecies,
+      mode: rep.mode,
+      anatomicalSummary: rep.anatomicalSummary,
+      descriptorText: rep.descriptorText,
+      embeddingVector: rep.embeddingVector,
+      structuralVector: rep.structuralVector,
+      imageSha256: rep.imageSha256,
+      enrolledBy: user.name || user.username,
+      enrolledAt: new Date().toISOString(),
+    };
+
+    biometricRegistry.petTemplates = biometricRegistry.petTemplates.filter(
+      (t) => String(t.petId) !== targetPetId
+    );
+    biometricRegistry.petTemplates.push(record);
+    saveBiometricRegistry();
+
+    return res.json({
+      success: true,
+      template: {
+        id: record.id,
+        petId: record.petId,
+        species: record.species,
+        mode: record.mode,
+        anatomicalSummary: record.anatomicalSummary,
+        enrolledBy: record.enrolledBy,
+        enrolledAt: record.enrolledAt,
+      },
+      message: `پارامترهای بیومتریک «${targetPet?.name || targetPetId}» با موفقیت در پروفایل ثبت شد.`,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'خطا در استخراج الگوی بیومتریک پت.' });
+  }
+});
+
 app.delete(
   '/api/auth/dual-verify/webauthn/:credentialId',
   requireRolePermission('portal.webauthn_manage'),
@@ -7981,6 +9328,15 @@ interface ActiveLivenessSession {
 const activeLivenessSessions = new Map<string, ActiveLivenessSession>();
 
 app.post('/api/auth/liveness/create-session', (req: Request, res: Response) => {
+  const policy = getActiveDualAuthPolicy();
+  if (!policy.biometricLoginEnabled) {
+    return res.status(403).json({
+      success: false,
+      biometricLoginDisabled: true,
+      error:
+        'ورود بیومتریک فعلاً در صفحه ورود غیرفعال است. لطفاً ابتدا با رمز عبور وارد شوید و پارامترهای بیومتریک خود را از پروفایل ثبت نمایید.',
+    });
+  }
   const targetRole = String(req.body?.targetRole || 'staff') as 'staff' | 'guardian' | 'pet';
   const spec = mehreganAuthEngine.createLivenessChallenge(targetRole, 3 * 60 * 1000);
   const session: ActiveLivenessSession = {
@@ -8005,6 +9361,15 @@ app.post('/api/auth/liveness/create-session', (req: Request, res: Response) => {
 });
 
 app.post('/api/auth/liveness/verify-session', async (req: Request, res: Response) => {
+  const policy = getActiveDualAuthPolicy();
+  if (!policy.biometricLoginEnabled) {
+    return res.status(403).json({
+      success: false,
+      biometricLoginDisabled: true,
+      error: 'ورود بیومتریک فعلاً از تنظیمات کلینیک غیرفعال است. لطفاً از ورود با کلمه عبور استفاده کنید.',
+    });
+  }
+
   const { sessionId, videoClipBase64, framesBase64, candidateUsername, petId } = req.body || {};
   const session = activeLivenessSessions.get(String(sessionId || ''));
   if (!session || Date.now() > session.expiresAt) {
@@ -8042,15 +9407,55 @@ app.post('/api/auth/liveness/verify-session', async (req: Request, res: Response
     });
   }
 
-  // Handle Staff login with verified liveness
-  if (session.targetRole === 'staff') {
-    const users = configuredAuthUsers();
-    const matchedUser = candidateUsername
-      ? users.find((u) => u.username === candidateUsername || u.phone === candidateUsername)
-      : users.find((u) => u.role === 'admin' || u.role === 'senior_veterinarian' || u.role === 'veterinarian' || u.role === 'receptionist');
+  const probeSource = String((Array.isArray(framesBase64) ? framesBase64[0] : '') || videoClipBase64 || '');
+  const { base64: probeBase64 } = stripDataUrlPrefix(probeSource);
+  const probeBuf = Buffer.from(probeBase64, 'base64');
+  const probeSha = createHash('sha256').update(probeBuf).digest('hex');
 
+  // Handle Staff or Guardian login ONLY if enrolled biometric template matches in biometricRegistry.userTemplates
+  if (session.targetRole === 'staff' || session.targetRole === 'guardian') {
+    const enrolledUsers = biometricRegistry.userTemplates || [];
+    const users = configuredAuthUsers();
+    const candidates = candidateUsername
+      ? enrolledUsers.filter((t) => t.username === candidateUsername)
+      : enrolledUsers.filter((t) => {
+          const isGuardianRole = t.role === 'owner' || t.role === 'guardian';
+          return session.targetRole === 'guardian' ? isGuardianRole : !isGuardianRole;
+        });
+
+    if (candidates.length === 0) {
+      return res.status(404).json({
+        success: false,
+        error: 'هنوز هیچ الگوی بیومتریکی در پروفایل شما ثبت نشده است. لطفاً ابتدا با رمز عبور وارد شده و از پروفایل خود چهره را ثبت کنید.',
+      });
+    }
+
+    let bestTemplate: StoredUserBiometricTemplate | null = null;
+    let bestScore = 0;
+    for (const tmpl of candidates) {
+      if (tmpl.imageSha256 === probeSha) {
+        bestTemplate = tmpl;
+        bestScore = 0.99;
+        break;
+      }
+      const probeVec = computeDeterministicStructuralVector(probeBuf, `${tmpl.username}|face|${probeSha.slice(0, 12)}`);
+      const sim = cosineSimilarityUnit(tmpl.structuralVector, probeVec);
+      if (sim > bestScore) {
+        bestScore = sim;
+        bestTemplate = tmpl;
+      }
+    }
+
+    if (!bestTemplate || bestScore < Math.max(0.75, policy.petBiometricReviewFloor)) {
+      return res.status(401).json({
+        success: false,
+        error: 'چهرهٔ اسکن‌شده با الگوهای ثبت‌شده در پروفایل کاربران مطابقت نداشت. لطفاً از ورود با کلمه عبور استفاده کنید.',
+      });
+    }
+
+    const matchedUser = users.find((u) => u.username === bestTemplate!.username);
     if (!matchedUser) {
-      return res.status(404).json({ success: false, error: 'حساب کاربری پرسنل منطبق با بیومتریک یافت نشد.' });
+      return res.status(404).json({ success: false, error: 'حساب کاربری منطبق فعال نیست.' });
     }
 
     const token = randomUUID();
@@ -8059,6 +9464,7 @@ app.post('/api/auth/liveness/verify-session', async (req: Request, res: Response
       success: true,
       livenessPassed: true,
       livenessScore,
+      biometricSimilarity: Math.round(bestScore * 1000) / 1000,
       actionFa: detectedActionFa,
       token,
       user: {
@@ -8073,47 +9479,52 @@ app.post('/api/auth/liveness/verify-session', async (req: Request, res: Response
     });
   }
 
-  // Handle Guardian login with verified liveness
-  if (session.targetRole === 'guardian') {
-    const users = configuredAuthUsers();
-    let guardianUser = users.find((u) => u.role === 'owner' || u.role === 'guardian');
-    if (!guardianUser) {
-      guardianUser = users.find((u) => u.username === 'pet.mehregan') || {
-        username: 'guardian.user',
-        password: '',
-        role: 'guardian',
-        name: 'سرپرست گرامی حیوان خانگی',
-        phone: '09130009977',
-      };
-    }
-    const token = randomUUID();
-    authSessions.set(token, guardianUser);
-    return res.json({
-      success: true,
-      livenessPassed: true,
-      livenessScore,
-      actionFa: detectedActionFa,
-      token,
-      user: {
-        id: `user-${guardianUser.username}`,
-        username: guardianUser.username,
-        email: guardianUser.email,
-        phone: guardianUser.phone,
-        name: guardianUser.name,
-        role: 'guardian',
-        status: 'active',
-      },
+  // Handle Pet Recognition ONLY if enrolled pet biometric template matches in biometricRegistry.petTemplates
+  const petTemplates = biometricRegistry.petTemplates || [];
+  const filteredPetTemplates = petId
+    ? petTemplates.filter((t) => String(t.petId) === String(petId))
+    : petTemplates;
+
+  if (filteredPetTemplates.length === 0) {
+    return res.status(404).json({
+      success: false,
+      error: 'هنوز الگوی بیومتریک برای این پت در پروفایل ثبت نشده است. لطفاً ابتدا از پروفایل پت الگو را ثبت کنید.',
     });
   }
 
-  // Handle Pet Recognition with verified liveness
+  const probe = await extractPetBiometricRepresentation(probeSource, 'سگ');
+  let bestPetTmpl: StoredPetBiometricTemplate | null = null;
+  let bestPetScore = 0;
+  for (const tmpl of filteredPetTemplates) {
+    if (tmpl.imageSha256 === probe.imageSha256) {
+      bestPetTmpl = tmpl;
+      bestPetScore = 0.99;
+      break;
+    }
+    const embSim =
+      tmpl.embeddingVector.length === probe.embeddingVector.length
+        ? cosineSimilarityUnit(tmpl.embeddingVector, probe.embeddingVector)
+        : 0;
+    const structSim = cosineSimilarityUnit(tmpl.structuralVector, probe.structuralVector);
+    const combined = embSim > 0 ? embSim * 0.65 + structSim * 0.35 : structSim;
+    if (combined > bestPetScore) {
+      bestPetScore = combined;
+      bestPetTmpl = tmpl;
+    }
+  }
+
+  if (!bestPetTmpl || bestPetScore < policy.petBiometricReviewFloor) {
+    return res.status(401).json({
+      success: false,
+      error: 'الگوی بینی/چهره حیوان با موارد ثبت‌شده در پروفایل پت‌ها مطابقت نداشت.',
+    });
+  }
+
   const allPatients = Array.isArray(store.patients) ? store.patients : [];
-  const targetPet = petId
-    ? allPatients.find((p: any) => String(p.id) === String(petId))
-    : allPatients[0];
+  const targetPet = allPatients.find((p: any) => String(p.id) === String(bestPetTmpl!.petId));
 
   const petPortalUser: AuthUser = {
-    username: `pet-owner-${targetPet?.id || 'portal'}`,
+    username: `pet-owner-${targetPet?.id || bestPetTmpl.petId}`,
     password: '',
     role: 'pet',
     name: targetPet ? `سرپرست ${targetPet.name}` : 'سرپرست حیوان خانگی',
@@ -8126,6 +9537,7 @@ app.post('/api/auth/liveness/verify-session', async (req: Request, res: Response
     success: true,
     livenessPassed: true,
     livenessScore,
+    biometricSimilarity: Math.round(bestPetScore * 1000) / 1000,
     actionFa: detectedActionFa,
     token,
     identifiedPet: targetPet ? {
@@ -8188,22 +9600,25 @@ app.post('/api/auth/guardian/reset-password', async (req: Request, res: Response
 
   if (step === 'validate_params') {
     const generatedOtp = String(Math.floor(100000 + Math.random() * 900000));
-    // Send SMS via IPPanel pattern
-    try {
-      await sendPatternSms({
-        patternCode: 'otp_auth_code',
-        recipient: cleanPhone,
-        values: { code: generatedOtp },
+    const smsRes = await sendPatternSms({
+      patternCode: 'otp_auth_code',
+      recipient: cleanPhone,
+      values: { code: generatedOtp },
+    });
+
+    if (!smsRes.success) {
+      return res.status(502).json({
+        success: false,
+        error: 'ارسال پیامک کد تایید به سرپرست ناموفق بود.',
+        diagnostics: { reason: smsRes.error || 'خطای درگاه پیامک' },
       });
-    } catch {}
+    }
 
     return res.json({
       success: true,
       step: 'enter_otp',
       message: `مشخصات پت «${matchedPet.name}» تأیید شد. کد تأیید ۶ رقمی به شماره ${cleanPhone} ارسال گردید.`,
       petVerifiedName: matchedPet.name,
-      // Provide demo simulation token in dev/smoke if SMS gateway offline
-      simulatedOtp: process.env.NODE_ENV !== 'production' ? generatedOtp : undefined,
     });
   }
 
@@ -8218,6 +9633,751 @@ app.post('/api/auth/guardian/reset-password', async (req: Request, res: Response
   }
 
   return res.status(400).json({ success: false, error: 'مرحله بازنشانی نامعتبر است.' });
+});
+
+// ----------------------------------------------------
+// Module 1, 2 & 3: Pet Shop Storefront, Order Timeline, & Pet Care Guides APIs
+// ----------------------------------------------------
+const SHOP_UPLOADS_DIR = path.resolve(process.cwd(), 'data', 'shop_uploads');
+if (!fs.existsSync(SHOP_UPLOADS_DIR)) {
+  fs.mkdirSync(SHOP_UPLOADS_DIR, { recursive: true });
+}
+
+function getCommerceUserKey(user: AuthUser): string {
+  const email = (user as any).email ? String((user as any).email).trim().toLowerCase() : '';
+  return email || `${String(user.username).trim().toLowerCase()}@mehreganpetclinic.ir`;
+}
+
+function isClinicShopManager(user: AuthUser): boolean {
+  return ['admin', 'it_developer', 'petshop_sales', 'petshop_purchasing', 'senior_veterinarian', 'cashier'].includes(user.role);
+}
+
+function canManageShopProduct(user: AuthUser, product: any): boolean {
+  if (!product) return false;
+  const userKey = getCommerceUserKey(user);
+  if (product.seller_email === userKey || product.created_by === userKey || product.created_by === user.username) {
+    return true;
+  }
+  return isClinicShopManager(user) && (!product.seller_email || product.seller_email === DEFAULT_SELLER_EMAIL);
+}
+
+function canManageShopOrder(user: AuthUser, order: any): boolean {
+  if (!order) return false;
+  const userKey = getCommerceUserKey(user);
+  if (order.seller_email === userKey) return true;
+  return isClinicShopManager(user) && (!order.seller_email || order.seller_email === DEFAULT_SELLER_EMAIL);
+}
+
+function isOrderBuyer(user: AuthUser, order: any): boolean {
+  if (!order) return false;
+  const userKey = getCommerceUserKey(user);
+  return (
+    order.buyer_account === user.username ||
+    order.created_by === user.username ||
+    (order.buyer_email && String(order.buyer_email).trim().toLowerCase() === userKey)
+  );
+}
+
+const VALID_ORDER_STATUSES = new Set(['pending', 'processing', 'shipped', 'delivered', 'cancelled']);
+const roundCurrency2 = (val: number) => Math.round((Number(val) + Number.EPSILON) * 100) / 100;
+
+app.get('/uploads/shop/:filename', (req: Request, res: Response) => {
+  const rawName = String(req.params.filename || '');
+  if (!/^[a-zA-Z0-9._-]+$/.test(rawName)) {
+    return res.status(400).json({ success: false, error: 'Invalid filename' });
+  }
+  const targetPath = path.resolve(SHOP_UPLOADS_DIR, rawName);
+  const baseWithSep = SHOP_UPLOADS_DIR.endsWith(path.sep) ? SHOP_UPLOADS_DIR : `${SHOP_UPLOADS_DIR}${path.sep}`;
+  if (!targetPath.startsWith(baseWithSep)) {
+    return res.status(403).json({ success: false, error: 'Forbidden path' });
+  }
+  if (!fs.existsSync(targetPath)) {
+    return res.status(404).json({ success: false, error: 'File not found' });
+  }
+  return res.sendFile(targetPath);
+});
+
+app.post('/api/shop/upload-image', requireAuth, (req: Request, res: Response) => {
+  try {
+    const { filename, dataUrl } = req.body || {};
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+      return uniformResponse(res, 400, { success: false, error: 'Invalid image payload.' });
+    }
+    const match = /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
+    if (!match) {
+      return uniformResponse(res, 400, { success: false, error: 'Unsupported image format.' });
+    }
+    const ext = match[1] === 'jpeg' ? 'jpg' : match[1];
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length > 5 * 1024 * 1024) {
+      return uniformResponse(res, 400, { success: false, error: 'Image file size exceeds 5MB limit.' });
+    }
+    const safeBase = typeof filename === 'string'
+      ? filename.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)
+      : 'img';
+    const outName = `${safeBase || 'img'}-${randomUUID()}.${ext}`;
+    const targetPath = path.resolve(SHOP_UPLOADS_DIR, outName);
+    const baseWithSep = SHOP_UPLOADS_DIR.endsWith(path.sep) ? SHOP_UPLOADS_DIR : `${SHOP_UPLOADS_DIR}${path.sep}`;
+    if (!targetPath.startsWith(baseWithSep)) {
+      return uniformResponse(res, 403, { success: false, error: 'Invalid upload destination.' });
+    }
+    fs.writeFileSync(targetPath, buffer);
+    return uniformResponse(res, 200, {
+      success: true,
+      url: `/uploads/shop/${outName}`,
+    });
+  } catch (err: any) {
+    return uniformResponse(res, 500, { success: false, error: err?.message || 'Upload failed' });
+  }
+});
+
+// ---- Pet Care Guides APIs ----
+app.get('/api/guides', (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const publishedOnly = req.query.published !== 'false';
+  let list = [...(store.petGuides || [])];
+  if (publishedOnly) {
+    list = list.filter((g) => g.is_published !== false);
+  }
+  list.sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
+  return uniformResponse(res, 200, { success: true, count: list.length, data: list });
+});
+
+app.get('/api/guides/:id', (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const guide = (store.petGuides || []).find((g) => g.id === req.params.id);
+  if (!guide) {
+      return uniformResponse(res, 404, { success: false, error: 'راهنمای مورد نظر یافت نشد.' });
+  }
+  return uniformResponse(res, 200, { success: true, data: guide });
+});
+
+app.post('/api/guides/:id/view', (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const idx = (store.petGuides || []).findIndex((g) => g.id === req.params.id);
+  if (idx < 0) {
+    return uniformResponse(res, 404, { success: false, error: 'راهنمای مورد نظر یافت نشد.' });
+  }
+  const current = store.petGuides![idx];
+  const updated = { ...current, view_count: Number(current.view_count || 0) + 1 };
+  store.petGuides![idx] = updated;
+  saveStore();
+  return uniformResponse(res, 200, { success: true, data: updated });
+});
+
+app.get('/api/saved-guides', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const userKey = getCommerceUserKey(user);
+  const rows = (store.savedGuides || []).filter(
+    (s) => s.user_email === userKey || s.user_username === user.username
+  );
+  return uniformResponse(res, 200, { success: true, data: rows });
+});
+
+app.post('/api/saved-guides', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const userKey = getCommerceUserKey(user);
+  const { guide_id, notes } = req.body || {};
+  if (!guide_id || typeof guide_id !== 'string') {
+    return uniformResponse(res, 400, { success: false, error: 'شناسه راهنما الزامی است.' });
+  }
+  const gIdx = (store.petGuides || []).findIndex((g) => g.id === guide_id);
+  if (gIdx < 0) {
+    return uniformResponse(res, 404, { success: false, error: 'راهنمای مورد نظر یافت نشد.' });
+  }
+  const existing = (store.savedGuides || []).find(
+    (s) => s.guide_id === guide_id && (s.user_email === userKey || s.user_username === user.username)
+  );
+  if (existing) {
+    return uniformResponse(res, 200, { success: true, data: existing, guide: store.petGuides![gIdx] });
+  }
+  const newSaved = {
+    id: `sg-${randomUUID()}`,
+    guide_id,
+    user_email: userKey,
+    user_username: user.username,
+    notes: typeof notes === 'string' ? notes : '',
+    created_date: new Date().toISOString(),
+  };
+  store.savedGuides!.unshift(newSaved);
+  const updatedGuide = {
+    ...store.petGuides![gIdx],
+    save_count: Number(store.petGuides![gIdx].save_count || 0) + 1,
+  };
+  store.petGuides![gIdx] = updatedGuide;
+  saveStore();
+  return uniformResponse(res, 201, { success: true, data: newSaved, guide: updatedGuide });
+});
+
+app.patch('/api/saved-guides/:guideId', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const userKey = getCommerceUserKey(user);
+  const { guideId } = req.params;
+  const { notes } = req.body || {};
+  const idx = (store.savedGuides || []).findIndex(
+    (s) => s.guide_id === guideId && (s.user_email === userKey || s.user_username === user.username)
+  );
+  if (idx < 0) {
+    return uniformResponse(res, 404, { success: false, error: 'راهنمای ذخیره‌شده یافت نشد.' });
+  }
+  store.savedGuides![idx] = {
+    ...store.savedGuides![idx],
+    notes: typeof notes === 'string' ? notes : '',
+  };
+  saveStore();
+  return uniformResponse(res, 200, { success: true, data: store.savedGuides![idx] });
+});
+
+app.delete('/api/saved-guides/:guideId', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const userKey = getCommerceUserKey(user);
+  const { guideId } = req.params;
+  const beforeLen = (store.savedGuides || []).length;
+  store.savedGuides = (store.savedGuides || []).filter(
+    (s) => !(s.guide_id === guideId && (s.user_email === userKey || s.user_username === user.username))
+  );
+  if (store.savedGuides.length === beforeLen) {
+    return uniformResponse(res, 404, { success: false, error: 'راهنمای ذخیره‌شده یافت نشد.' });
+  }
+  const gIdx = (store.petGuides || []).findIndex((g) => g.id === guideId);
+  let updatedGuide = null;
+  if (gIdx >= 0) {
+    updatedGuide = {
+      ...store.petGuides![gIdx],
+      save_count: Math.max(0, Number(store.petGuides![gIdx].save_count || 0) - 1),
+    };
+    store.petGuides![gIdx] = updatedGuide;
+  }
+  saveStore();
+  return uniformResponse(res, 200, { success: true, guide: updatedGuide });
+});
+
+// ---- Pet Shop Products APIs ----
+app.get('/api/shop/products', (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const includeInactive = req.query.includeInactive === 'true';
+  let list = [...(store.shopProducts || [])];
+  if (!includeInactive) {
+    list = list.filter((p) => p.is_active !== false);
+  }
+  list.sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
+  return uniformResponse(res, 200, { success: true, count: list.length, data: list });
+});
+
+app.get('/api/shop/seller-products', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const list = (store.shopProducts || [])
+    .filter((p) => canManageShopProduct(user, p))
+    .sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
+  return uniformResponse(res, 200, { success: true, count: list.length, data: list });
+});
+
+app.get('/api/shop/products/:id', (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const product = (store.shopProducts || []).find((p) => p.id === req.params.id);
+  if (!product) {
+    return uniformResponse(res, 404, { success: false, error: 'محصول مورد نظر یافت نشد.' });
+  }
+  return uniformResponse(res, 200, { success: true, data: product });
+});
+
+app.post('/api/shop/products', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const body = req.body || {};
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  const category = typeof body.category === 'string' ? body.category.trim() : '';
+  const price = Number(body.price);
+  if (!name || !category || !Number.isFinite(price) || price < 0) {
+    return uniformResponse(res, 400, {
+      success: false,
+      error: 'نام محصول، دسته‌بندی و قیمت معتبر غیرمنفی الزامی است.',
+    });
+  }
+  const salePriceRaw = body.sale_price !== undefined && body.sale_price !== null && body.sale_price !== ''
+    ? Number(body.sale_price)
+    : null;
+  const sale_price = salePriceRaw !== null && Number.isFinite(salePriceRaw) && salePriceRaw >= 0
+    ? roundCurrency2(salePriceRaw)
+    : null;
+  const stockQty = Number.isFinite(Number(body.stock_quantity))
+    ? Math.max(0, Math.floor(Number(body.stock_quantity)))
+    : 0;
+  const weightKgRaw = body.weight_kg !== undefined && body.weight_kg !== null && body.weight_kg !== ''
+    ? Number(body.weight_kg)
+    : null;
+  const sellerEmail = isClinicShopManager(user) ? DEFAULT_SELLER_EMAIL : getCommerceUserKey(user);
+  const speciesArr = Array.isArray(body.species) && body.species.length > 0 ? body.species : ['All'];
+  const newProduct = {
+    id: `shop-prod-${randomUUID()}`,
+    name,
+    description: typeof body.description === 'string' ? body.description.trim() : '',
+    category,
+    species: speciesArr,
+    price: roundCurrency2(price),
+    sale_price,
+    stock_quantity: stockQty,
+    brand: typeof body.brand === 'string' ? body.brand.trim() : '',
+    sku: typeof body.sku === 'string' ? body.sku.trim() : '',
+    dimensions: typeof body.dimensions === 'string' ? body.dimensions.trim() : '',
+    weight_kg: weightKgRaw !== null && Number.isFinite(weightKgRaw) && weightKgRaw >= 0 ? weightKgRaw : null,
+    images: Array.isArray(body.images) ? body.images.filter((u: any) => typeof u === 'string' && u.trim()) : [],
+    seller_name: typeof body.seller_name === 'string' && body.seller_name.trim()
+      ? body.seller_name.trim()
+      : (user.name || 'فروشگاه کلینیک دامپزشکی مهرگان'),
+    seller_email: sellerEmail,
+    state: typeof body.state === 'string' ? body.state.trim() : 'NSW',
+    city: typeof body.city === 'string' ? body.city.trim() : 'Sydney',
+    is_active: true,
+    is_featured: Boolean(body.is_featured),
+    rating: null,
+    total_reviews: 0,
+    total_sold: 0,
+    created_by: getCommerceUserKey(user),
+    created_at: new Date().toISOString(),
+  };
+  store.shopProducts!.unshift(newProduct);
+  saveStore();
+  return uniformResponse(res, 201, { success: true, data: newProduct });
+});
+
+app.patch('/api/shop/products/:id', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const idx = (store.shopProducts || []).findIndex((p) => p.id === req.params.id);
+  if (idx < 0) {
+    return uniformResponse(res, 404, { success: false, error: 'محصول مورد نظر یافت نشد.' });
+  }
+  const current = store.shopProducts![idx];
+  if (!canManageShopProduct(user, current)) {
+    return uniformResponse(res, 403, { success: false, error: 'دسترسی غیرمجاز: شما امکان ویرایش این محصول را ندارید.' });
+  }
+  const body = req.body || {};
+  const nextPrice = body.price !== undefined ? Number(body.price) : current.price;
+  if (!Number.isFinite(nextPrice) || nextPrice < 0) {
+    return uniformResponse(res, 400, { success: false, error: 'مقدار قیمت نامعتبر است.' });
+  }
+  const nextSale = body.sale_price === null || body.sale_price === ''
+    ? null
+    : body.sale_price !== undefined
+      ? (Number.isFinite(Number(body.sale_price)) && Number(body.sale_price) >= 0 ? roundCurrency2(Number(body.sale_price)) : current.sale_price)
+      : current.sale_price;
+  const updated = {
+    ...current,
+    ...(typeof body.name === 'string' && body.name.trim() ? { name: body.name.trim() } : {}),
+    ...(typeof body.description === 'string' ? { description: body.description.trim() } : {}),
+    ...(typeof body.category === 'string' && body.category.trim() ? { category: body.category.trim() } : {}),
+    ...(Array.isArray(body.species) ? { species: body.species } : {}),
+    ...(typeof body.brand === 'string' ? { brand: body.brand.trim() } : {}),
+    ...(typeof body.state === 'string' ? { state: body.state } : {}),
+    ...(typeof body.city === 'string' ? { city: body.city } : {}),
+    ...(Array.isArray(body.images) ? { images: body.images } : {}),
+    price: roundCurrency2(nextPrice),
+    sale_price: nextSale,
+    stock_quantity: body.stock_quantity !== undefined && Number.isFinite(Number(body.stock_quantity))
+      ? Math.max(0, Math.floor(Number(body.stock_quantity)))
+      : current.stock_quantity,
+    is_active: body.is_active !== undefined ? Boolean(body.is_active) : current.is_active,
+    is_featured: body.is_featured !== undefined ? Boolean(body.is_featured) : current.is_featured,
+    updated_at: new Date().toISOString(),
+  };
+  store.shopProducts![idx] = updated;
+  saveStore();
+  return uniformResponse(res, 200, { success: true, data: updated });
+});
+
+app.delete('/api/shop/products/:id', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const idx = (store.shopProducts || []).findIndex((p) => p.id === req.params.id);
+  if (idx < 0) {
+    return uniformResponse(res, 404, { success: false, error: 'محصول مورد نظر یافت نشد.' });
+  }
+  if (!canManageShopProduct(user, store.shopProducts![idx])) {
+    return uniformResponse(res, 403, { success: false, error: 'دسترسی غیرمجاز: شما امکان حذف این محصول را ندارید.' });
+  }
+  const targetId = req.params.id;
+  store.shopProducts!.splice(idx, 1);
+  store.shopCartItems = (store.shopCartItems || []).filter((c) => c.product_id !== targetId);
+  store.shopWishlist = (store.shopWishlist || []).filter((w) => w.product_id !== targetId);
+  saveStore();
+  return uniformResponse(res, 200, { success: true });
+});
+
+// ---- Pet Shop Cart APIs (Per-user isolated) ----
+app.get('/api/shop/cart', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const userKey = getCommerceUserKey(user);
+  const items = (store.shopCartItems || []).filter(
+    (c) => c.user_email === userKey || c.user_username === user.username
+  );
+  return uniformResponse(res, 200, { success: true, data: items });
+});
+
+app.post('/api/shop/cart', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const userKey = getCommerceUserKey(user);
+  const { product_id, quantity } = req.body || {};
+  const addQty = Math.max(1, Math.floor(Number(quantity) || 1));
+  const product = (store.shopProducts || []).find((p) => p.id === product_id);
+  if (!product) {
+    return uniformResponse(res, 404, { success: false, error: 'محصول مورد نظر یافت نشد.' });
+  }
+  if (Number(product.stock_quantity || 0) <= 0) {
+    return uniformResponse(res, 400, { success: false, error: 'موجودی این محصول به اتمام رسیده است.' });
+  }
+  const existingIdx = (store.shopCartItems || []).findIndex(
+    (c) => c.product_id === product_id && (c.user_email === userKey || c.user_username === user.username)
+  );
+  if (existingIdx >= 0) {
+    const prev = store.shopCartItems![existingIdx];
+    const cappedQty = Math.min(Number(product.stock_quantity), Number(prev.quantity || 1) + addQty);
+    store.shopCartItems![existingIdx] = {
+      ...prev,
+      quantity: cappedQty,
+    };
+    saveStore();
+    return uniformResponse(res, 200, { success: true, data: store.shopCartItems![existingIdx] });
+  }
+  const newItem = {
+    id: `cart-${randomUUID()}`,
+    product_id: product.id,
+    quantity: Math.min(Number(product.stock_quantity), addQty),
+    user_email: userKey,
+    user_username: user.username,
+    created_at: new Date().toISOString(),
+  };
+  store.shopCartItems!.unshift(newItem);
+  saveStore();
+  return uniformResponse(res, 201, { success: true, data: newItem });
+});
+
+app.patch('/api/shop/cart/:id', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const userKey = getCommerceUserKey(user);
+  const idx = (store.shopCartItems || []).findIndex(
+    (c) => c.id === req.params.id && (c.user_email === userKey || c.user_username === user.username)
+  );
+  if (idx < 0) {
+    return uniformResponse(res, 404, { success: false, error: 'آیتم سبد خرید یافت نشد.' });
+  }
+  const nextQty = Math.floor(Number(req.body?.quantity));
+  if (!Number.isFinite(nextQty) || nextQty <= 0) {
+    store.shopCartItems!.splice(idx, 1);
+    saveStore();
+    return uniformResponse(res, 200, { success: true, deleted: true });
+  }
+  const item = store.shopCartItems![idx];
+  const product = (store.shopProducts || []).find((p) => p.id === item.product_id);
+  const maxStock = product ? Math.max(1, Number(product.stock_quantity || 1)) : nextQty;
+  store.shopCartItems![idx] = {
+    ...item,
+    quantity: Math.min(maxStock, nextQty),
+  };
+  saveStore();
+  return uniformResponse(res, 200, { success: true, data: store.shopCartItems![idx] });
+});
+
+app.delete('/api/shop/cart/:id', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const userKey = getCommerceUserKey(user);
+  const beforeLen = (store.shopCartItems || []).length;
+  store.shopCartItems = (store.shopCartItems || []).filter(
+    (c) => !(c.id === req.params.id && (c.user_email === userKey || c.user_username === user.username))
+  );
+  if (store.shopCartItems.length === beforeLen) {
+    return uniformResponse(res, 404, { success: false, error: 'آیتم سبد خرید یافت نشد.' });
+  }
+  saveStore();
+  return uniformResponse(res, 200, { success: true });
+});
+
+// ---- Pet Shop Wishlist APIs ----
+app.get('/api/shop/wishlist', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const userKey = getCommerceUserKey(user);
+  const items = (store.shopWishlist || []).filter(
+    (w) => w.user_email === userKey || w.user_username === user.username
+  );
+  return uniformResponse(res, 200, { success: true, data: items });
+});
+
+app.post('/api/shop/wishlist/toggle', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const userKey = getCommerceUserKey(user);
+  const { product_id } = req.body || {};
+  if (!product_id) {
+    return uniformResponse(res, 400, { success: false, error: 'شناسه محصول الزامی است.' });
+  }
+  const idx = (store.shopWishlist || []).findIndex(
+    (w) => w.product_id === product_id && (w.user_email === userKey || w.user_username === user.username)
+  );
+  if (idx >= 0) {
+    store.shopWishlist!.splice(idx, 1);
+    saveStore();
+    return uniformResponse(res, 200, { success: true, saved: false });
+  }
+  const row = {
+    id: `wish-${randomUUID()}`,
+    item_type: 'product',
+    product_id,
+    user_email: userKey,
+    user_username: user.username,
+    created_at: new Date().toISOString(),
+  };
+  store.shopWishlist!.unshift(row);
+  saveStore();
+  return uniformResponse(res, 201, { success: true, saved: true, data: row });
+});
+
+// ---- Pet Shop Reviews APIs ----
+app.get('/api/shop/reviews', (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const productId = typeof req.query.product_id === 'string' ? req.query.product_id : '';
+  let list = [...(store.shopReviews || [])];
+  if (productId) {
+    list = list.filter((r) => r.product_id === productId);
+  }
+  list.sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
+  return uniformResponse(res, 200, { success: true, data: list });
+});
+
+app.post('/api/shop/reviews', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const { product_id, rating, title, comment, images, would_recommend } = req.body || {};
+  const pIdx = (store.shopProducts || []).findIndex((p) => p.id === product_id);
+  if (pIdx < 0) {
+    return uniformResponse(res, 404, { success: false, error: 'محصول مورد نظر یافت نشد.' });
+  }
+  const numRating = Math.min(5, Math.max(1, Math.round(Number(rating) || 0)));
+  if (!numRating) {
+    return uniformResponse(res, 400, { success: false, error: 'امتیاز بین ۱ تا ۵ الزامی است.' });
+  }
+  const product = store.shopProducts![pIdx];
+  const reviewerEmail = getCommerceUserKey(user);
+  const newReview = {
+    id: `rev-${randomUUID()}`,
+    product_id,
+    reviewer_name: user.name || user.username,
+    reviewer_email: reviewerEmail,
+    reviewee_email: product.seller_email || DEFAULT_SELLER_EMAIL,
+    rating: numRating,
+    title: typeof title === 'string' ? title.trim() : '',
+    comment: typeof comment === 'string' ? comment.trim() : '',
+    images: Array.isArray(images) ? images.slice(0, 5) : [],
+    would_recommend: would_recommend !== false,
+    review_type: 'product',
+    is_verified: true,
+    created_at: new Date().toISOString(),
+  };
+  store.shopReviews!.unshift(newReview);
+  const productReviews = store.shopReviews!.filter((r) => r.product_id === product_id);
+  const avg = productReviews.reduce((sum, r) => sum + Number(r.rating || 0), 0) / productReviews.length;
+  store.shopProducts![pIdx] = {
+    ...product,
+    rating: Math.round(avg * 10) / 10,
+    total_reviews: productReviews.length,
+  };
+  saveStore();
+  return uniformResponse(res, 201, {
+    success: true,
+    data: newReview,
+    product: store.shopProducts![pIdx],
+  });
+});
+
+app.post('/api/shop/reviews/:id/reply', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const rIdx = (store.shopReviews || []).findIndex((r) => r.id === req.params.id);
+  if (rIdx < 0) {
+    return uniformResponse(res, 404, { success: false, error: 'نظر مورد نظر یافت نشد.' });
+  }
+  const review = store.shopReviews![rIdx];
+  const product = (store.shopProducts || []).find((p) => p.id === review.product_id);
+  if (!product || !canManageShopProduct(user, product)) {
+    return uniformResponse(res, 403, { success: false, error: 'فقط فروشنده امکان پاسخ به این نظر را دارد.' });
+  }
+  const replyText = typeof req.body?.reply === 'string' ? req.body.reply.trim() : '';
+  if (!replyText) {
+    return uniformResponse(res, 400, { success: false, error: 'متن پاسخ الزامی است.' });
+  }
+  store.shopReviews![rIdx] = {
+    ...review,
+    seller_response: replyText,
+    seller_response_date: new Date().toISOString(),
+  };
+  saveStore();
+  return uniformResponse(res, 200, { success: true, data: store.shopReviews![rIdx] });
+});
+
+// ---- Pet Shop Atomic Order Placement ----
+app.post('/api/shop/orders', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const userKey = getCommerceUserKey(user);
+  const { buyer_name, buyer_email, buyer_phone, delivery_address, payment_method, notes } = req.body || {};
+
+  if (!buyer_name || !buyer_email || !buyer_phone || !delivery_address) {
+    return uniformResponse(res, 400, {
+      success: false,
+      error: 'لطفاً نام، ایمیل، شماره تماس و نشانی تحویل را کامل وارد کنید.',
+    });
+  }
+  const method = payment_method === 'online_stripe' ? 'online_stripe' : 'cash_on_delivery';
+
+  const userCart = (store.shopCartItems || []).filter(
+    (c) => c.user_email === userKey || c.user_username === user.username
+  );
+  if (userCart.length === 0) {
+    return uniformResponse(res, 400, { success: false, error: 'سبد خرید شما خالی است.' });
+  }
+
+  // Server-authoritative stock check and price calculation
+  const lineItems: any[] = [];
+  let subtotal = 0;
+  let primarySellerEmail = DEFAULT_SELLER_EMAIL;
+
+  for (let i = 0; i < userCart.length; i++) {
+    const cartRow = userCart[i];
+    const product = (store.shopProducts || []).find((p) => p.id === cartRow.product_id);
+    if (!product) {
+      return uniformResponse(res, 400, {
+        success: false,
+        error: `محصول «${cartRow.product_id}» دیگر در دسترس نیست.`,
+      });
+    }
+    const qty = Math.max(1, Math.floor(Number(cartRow.quantity) || 1));
+    if (Number(product.stock_quantity || 0) < qty) {
+      return uniformResponse(res, 400, {
+        success: false,
+        error: `موجودی «${product.name}» کافی نیست (موجود: ${product.stock_quantity}).`,
+      });
+    }
+    if (i === 0 && product.seller_email) {
+      primarySellerEmail = product.seller_email;
+    }
+    const effectiveUnitPrice = product.sale_price && product.sale_price < product.price
+      ? Number(product.sale_price)
+      : Number(product.price);
+    subtotal = roundCurrency2(subtotal + effectiveUnitPrice * qty);
+    lineItems.push({
+      product_id: product.id,
+      product_name: product.name,
+      quantity: qty,
+      unit_price: effectiveUnitPrice,
+    });
+  }
+
+  const shippingCost = subtotal > 100 ? 0 : 9.99;
+  const totalAmount = roundCurrency2(subtotal + shippingCost);
+
+  // Decrement stock & increment total_sold
+  for (const line of lineItems) {
+    const pIdx = store.shopProducts!.findIndex((p) => p.id === line.product_id);
+    if (pIdx >= 0) {
+      const prod = store.shopProducts![pIdx];
+      store.shopProducts![pIdx] = {
+        ...prod,
+        stock_quantity: Math.max(0, Number(prod.stock_quantity || 0) - line.quantity),
+        total_sold: Number(prod.total_sold || 0) + line.quantity,
+      };
+    }
+  }
+
+  const newOrder = {
+    id: `ord-${randomUUID()}`,
+    transaction_type: 'product',
+    amount: totalAmount,
+    payment_method: method,
+    payment_status: method === 'online_stripe' ? 'paid' : 'pending',
+    order_status: 'pending',
+    buyer_name: String(buyer_name).trim(),
+    buyer_email: String(buyer_email).trim().toLowerCase(),
+    buyer_phone: String(buyer_phone).trim(),
+    delivery_address: String(delivery_address).trim(),
+    seller_email: primarySellerEmail,
+    buyer_account: user.username,
+    created_by: user.username,
+    items: lineItems,
+    notes: typeof notes === 'string' ? notes.trim() : '',
+    transaction_date: new Date().toISOString(),
+  };
+
+  store.shopOrders!.unshift(newOrder);
+  store.shopCartItems = (store.shopCartItems || []).filter(
+    (c) => !(c.user_email === userKey || c.user_username === user.username)
+  );
+  saveStore();
+
+  return uniformResponse(res, 201, { success: true, data: newOrder });
+});
+
+// ---- Order Tracking Timeline APIs ----
+app.get('/api/orders', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const scope = req.query.scope === 'seller' ? 'seller' : 'buyer';
+  let list = (store.shopOrders || []).filter((o) => {
+    if (o.transaction_type && o.transaction_type !== 'product') return false;
+    return scope === 'seller' ? canManageShopOrder(user, o) : isOrderBuyer(user, o);
+  });
+  list = [...list].sort((a, b) => {
+    const ta = a.transaction_date ? new Date(a.transaction_date).getTime() : 0;
+    const tb = b.transaction_date ? new Date(b.transaction_date).getTime() : 0;
+    return tb - ta;
+  });
+  return uniformResponse(res, 200, { success: true, count: list.length, data: list });
+});
+
+app.get('/api/orders/:id', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const order = (store.shopOrders || []).find((o) => o.id === req.params.id);
+  if (!order) {
+    return uniformResponse(res, 404, { success: false, error: 'سفارش مورد نظر یافت نشد.' });
+  }
+  if (!isOrderBuyer(user, order) && !canManageShopOrder(user, order)) {
+    return uniformResponse(res, 403, { success: false, error: 'دسترسی غیرمجاز.' });
+  }
+  return uniformResponse(res, 200, { success: true, data: order });
+});
+
+app.patch('/api/orders/:id/status', requireAuth, (req: Request, res: Response) => {
+  ensureCommerceSeedInitialized();
+  const user = sessionUser(req)!;
+  const idx = (store.shopOrders || []).findIndex((o) => o.id === req.params.id);
+  if (idx < 0) {
+    return uniformResponse(res, 404, { success: false, error: 'سفارش مورد نظر یافت نشد.' });
+  }
+  const order = store.shopOrders![idx];
+  if (!canManageShopOrder(user, order)) {
+    return uniformResponse(res, 403, { success: false, error: 'فقط فروشنده یا پرسنل مجاز کلینیک می‌توانند وضعیت سفارش را تغییر دهند.' });
+  }
+  const nextStatus = String(req.body?.order_status || '').trim();
+  if (!VALID_ORDER_STATUSES.has(nextStatus)) {
+    return uniformResponse(res, 400, { success: false, error: 'وضعیت سفارش نامعتبر است.' });
+  }
+  // Fulfillment transitions are strictly orthogonal to payment_status (per specification §4.1)
+  const updated = {
+    ...order,
+    order_status: nextStatus,
+  };
+  store.shopOrders![idx] = updated;
+  saveStore();
+  return uniformResponse(res, 200, { success: true, data: updated });
 });
 
 app.get('/pet', (_req: Request, res: Response, next) => {
@@ -8331,6 +10491,17 @@ async function startServer() {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`VetClinic Pro Local & LAN Server running at http://0.0.0.0:${PORT}`);
+    const baleCfg = getEffectiveBaleConfig();
+    if (baleCfg.botToken && baleCfg.mode === 'polling') {
+      verifyAndSyncBaleBotStatus().then((v) => {
+        if (v.verifiedOnline) {
+          console.log(`[BALE BOT] Verified online (@${v.botUsername}); starting polling worker.`);
+          startBalePollingWorker();
+        } else {
+          console.warn(`[BALE BOT] Configured but verification failed (${v.lastError}); staying offline.`);
+        }
+      });
+    }
   });
 }
 
