@@ -4008,10 +4008,10 @@ function inspectExpiredTemporaryRoles(accessMatrix) {
     id: 'engine-3',
     name: 'موتور پالس روزانه: ممیزی یکپارچگی پایگاه داده و مغایرت قیمت کالاها (Daily Data Auditor)',
     pulseInterval: 'daily',
-    pulseIntervalDisplay: 'هر ۲۴ ساعت یک‌بار (ساعت ۰۰:۰۰)',
-    status: 'running',
-    lastRunTime: 'امروز ۰۰:۰۰',
-    nextRunTime: 'امشب ۲۴:۰۰',
+    pulseIntervalDisplay: 'ممیزی دستی و دوره‌ای پایگاه داده',
+    status: 'paused',
+    lastRunTime: 'اجرا نشده',
+    nextRunTime: 'بر اساس درخواست یا زمان‌بندی سرور',
     scriptCode: `// ممیزی روزانه سلامت جداول و کدهای تعرفه
 function inspectDailyDatabaseIntegrity(products, invoices) {
   const zeroPriceItems = products.filter(p => !p.sellingPrice || p.sellingPrice <= 0);

@@ -26,17 +26,41 @@ interface CloudSyncMigrationTabProps {
   initialTab?: 'sync' | 'portal_preview' | 'migration' | 'deployment_topology';
 }
 
+interface CloudSyncRemoteBatch {
+  batch_id?: string;
+  device_id?: string;
+  received_at?: string;
+  count?: number;
+  checksum?: string;
+}
+
+interface CloudSyncRemoteStatus {
+  ok?: boolean;
+  device_id?: string | null;
+  batches?: number;
+  records?: number;
+  last_batch?: CloudSyncRemoteBatch | null;
+  server_time?: string;
+}
+
 interface CloudSyncStatusResponse {
+  enabled: boolean;
   isConfigured: boolean;
   isOnline: boolean;
   targetUrl: string | null;
+  statusEndpointUrl?: string | null;
+  deviceId?: string;
   hasApiKey: boolean;
   autoSyncEnabled: boolean;
   lastSyncTime: string | null;
   lastSyncStatus: 'never' | 'success' | 'error';
   lastError: string | null;
+  remoteErrorCode?: string | null;
+  remoteHttpStatus?: number | null;
+  remoteStatus?: CloudSyncRemoteStatus | null;
   lastSyncedCount: number;
-  nextScheduledSync: string;
+  consecutiveFailures?: number;
+  nextRetryAt?: string | null;
   pendingRecordsCount: number;
   queue: CloudSyncQueueItem[];
 }
@@ -44,9 +68,18 @@ interface CloudSyncStatusResponse {
 interface SyncDiagnostics {
   stage?: string;
   errorCode?: string;
-  httpStatus?: number;
+  httpStatus?: number | null;
   statusText?: string;
   targetUrl?: string | null;
+  batchId?: string;
+  deviceId?: string;
+  attempts?: number;
+  backoffAppliedMs?: number[];
+  consecutiveFailures?: number;
+  nextRetryDelayMs?: number;
+  nextRetryAt?: string;
+  statusProbeHttpStatus?: number | null;
+  statusProbeError?: string;
   reason?: string;
   responseSnippet?: string;
   durationMs?: number;
@@ -73,9 +106,9 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
 
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatusResponse | null>(null);
   const [targetUrlInput, setTargetUrlInput] = useState('');
-  const [apiKeyInput, setApiKeyInput] = useState('');
   const [autoSyncInput, setAutoSyncInput] = useState(false);
   const [isSavingConfig, setIsSavingConfig] = useState(false);
+  const [isLoadingStatus, setIsLoadingStatus] = useState(false);
   const [configToast, setConfigToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [isCommitting, setIsCommitting] = useState(false);
@@ -89,6 +122,7 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
   const [migrationResult, setMigrationResult] = useState<any>(null);
 
   const loadSyncStatus = useCallback(async () => {
+    setIsLoadingStatus(true);
     try {
       const res = await clinicFetch('/api/sync/status');
       const data = await res.json();
@@ -99,6 +133,8 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
       }
     } catch {
       // Non-fatal
+    } finally {
+      setIsLoadingStatus(false);
     }
   }, []);
 
@@ -123,7 +159,6 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           targetUrl: targetUrlInput.trim(),
-          apiKey: apiKeyInput.trim() || undefined,
           autoSyncEnabled: autoSyncInput,
         }),
       });
@@ -138,7 +173,6 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
           type: 'success',
           text: data.message || 'تنظیمات همگام‌سازی ابری ذخیره شد.',
         });
-        setApiKeyInput('');
         await loadSyncStatus();
       }
     } catch (err: any) {
@@ -159,7 +193,7 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
       const data = await res.json();
       await loadSyncStatus();
 
-      if (!res.ok || !data.success) {
+      if (res.status !== 200 || !data.success) {
         setSyncResultBanner({
           type: 'error',
           message: data.error || `همگام‌سازی ابری ناموفق بود (HTTP ${res.status}).`,
@@ -171,7 +205,9 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
       onTriggerSyncNow();
       setSyncResultBanner({
         type: 'success',
-        message: data.message || 'همگام‌سازی واقعی با پورتال مقصد با موفقیت انجام شد.',
+        message: `${data.message || 'همگام‌سازی واقعی با پورتال مقصد انجام شد.'}${
+          data.batchId ? ` (شناسه دسته: ${data.batchId})` : ''
+        }`,
       });
     } catch (err: any) {
       setSyncResultBanner({
@@ -340,10 +376,43 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
                       <span className="font-mono font-bold text-rose-700">{syncResultBanner.diagnostics.errorCode}</span>
                     </div>
                   )}
-                  {syncResultBanner.diagnostics.httpStatus !== undefined && (
+                  {syncResultBanner.diagnostics.httpStatus !== undefined && syncResultBanner.diagnostics.httpStatus !== null && (
                     <div>
                       <span className="text-slate-500">کد وضعیت HTTP: </span>
                       <span className="font-mono font-bold">{syncResultBanner.diagnostics.httpStatus}</span>
+                    </div>
+                  )}
+                  {syncResultBanner.diagnostics.batchId && (
+                    <div>
+                      <span className="text-slate-500">شناسه یکتای دسته (batch_id): </span>
+                      <span className="font-mono font-bold">{syncResultBanner.diagnostics.batchId}</span>
+                    </div>
+                  )}
+                  {syncResultBanner.diagnostics.attempts !== undefined && (
+                    <div>
+                      <span className="text-slate-500">تعداد تلاش‌ها و Backoff نمایی: </span>
+                      <span className="font-mono font-bold">
+                        {syncResultBanner.diagnostics.attempts} تلاش
+                        {syncResultBanner.diagnostics.backoffAppliedMs?.length
+                          ? ` (${syncResultBanner.diagnostics.backoffAppliedMs.join('ms -> ')}ms)`
+                          : ''}
+                      </span>
+                    </div>
+                  )}
+                  {syncResultBanner.diagnostics.nextRetryAt && (
+                    <div>
+                      <span className="text-slate-500">زمان تلاش مجدد (Backoff): </span>
+                      <span className="font-mono">
+                        {new Date(syncResultBanner.diagnostics.nextRetryAt).toLocaleString('fa-IR')}
+                      </span>
+                    </div>
+                  )}
+                  {syncResultBanner.diagnostics.statusProbeHttpStatus !== undefined && (
+                    <div>
+                      <span className="text-slate-500">کد وضعیت تست GET /v1/status: </span>
+                      <span className="font-mono font-bold">
+                        {syncResultBanner.diagnostics.statusProbeHttpStatus ?? 'خطای شبکه'}
+                      </span>
                     </div>
                   )}
                   {syncResultBanner.diagnostics.targetUrl && (
@@ -383,7 +452,7 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
               <div className="flex items-center gap-2 flex-wrap">
                 <div className="inline-flex items-center gap-2 bg-sky-500/20 text-sky-300 border border-sky-400/30 px-3 py-1 rounded-full text-xs font-bold">
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>همگام‌سازی رمزنگاری شده (HTTPS POST)</span>
+                  <span>همگام‌سازی واقعی (GET /v1/status & POST /v1/push)</span>
                 </div>
                 <span
                   className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold ${
@@ -404,15 +473,15 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
                     }`}
                   />
                   {syncStatus?.isOnline
-                    ? 'متصل و تایید شده'
+                    ? 'متصل و تایید شده (HTTP 200)'
                     : syncStatus?.isConfigured
                     ? 'تنظیم شده (تایید نشده / خطا)'
                     : 'پیکربندی نشده (آفلاین)'}
                 </span>
               </div>
-              <h3 className="text-xl font-black text-white">ارسال واقعی داده‌های کلینیک به پورتال ابری</h3>
+              <h3 className="text-xl font-black text-white">ارسال واقعی داده‌های کلینیک به سرور ابری</h3>
               <p className="text-xs text-slate-300 leading-relaxed">
-                هنگام اجرای همگام‌سازی دستی، سرور بسته اطلاعاتی بیماران و ردیف‌های در صف را به نشانی مقصد تنظیم‌شده ارسال می‌کند و نتیجه یا علت دقیق عدم موفقیت را گزارش می‌دهد.
+                هر بار همگام‌سازی یک بسته یکتا و پایدار با شناسه دستگاه و داده‌های واقعی به مسیر /v1/push ارسال می‌کند و وضعیت کل از /v1/status خوانده می‌شود.
               </p>
               {syncStatus?.lastSyncTime && (
                 <div className="text-[11px] text-slate-300 flex items-center gap-1.5 font-mono">
@@ -427,51 +496,89 @@ export const CloudSyncMigrationTab: React.FC<CloudSyncMigrationTabProps> = ({
               )}
             </div>
 
-            <button
-              onClick={handleRunSync}
-              disabled={isSyncing}
-              className="bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 px-6 py-3 rounded-2xl font-black text-xs flex items-center gap-2 shadow-lg transition-all cursor-pointer whitespace-nowrap"
-            >
-              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span>{isSyncing ? 'در حال ارسال واقعی به سرور مقصد...' : 'همگام‌سازی دستی فوری'}</span>
-            </button>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                onClick={loadSyncStatus}
+                disabled={isLoadingStatus}
+                className="bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-white px-4 py-3 rounded-2xl font-bold text-xs flex items-center gap-2 border border-slate-600 cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingStatus ? 'animate-spin' : ''}`} />
+                <span>بررسی /v1/status</span>
+              </button>
+              <button
+                onClick={handleRunSync}
+                disabled={isSyncing}
+                className="bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 px-6 py-3 rounded-2xl font-black text-xs flex items-center gap-2 shadow-lg transition-all cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+                <span>{isSyncing ? 'در حال ارسال به /v1/push...' : 'همگام‌سازی دستی فوری'}</span>
+              </button>
+            </div>
           </div>
 
-          {/* Endpoint Configuration Card */}
+          {/* Live Remote Status Summary from GET /v1/status */}
+          {syncStatus?.remoteStatus && (
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+              <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                <span className="text-[11px] text-slate-500 block">تعداد دسته‌های ثبت‌شده ابری</span>
+                <span className="text-base font-black text-slate-900 font-mono">
+                  {syncStatus.remoteStatus.batches ?? 0}
+                </span>
+              </div>
+              <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                <span className="text-[11px] text-slate-500 block">مجموع رکوردهای دریافتی سرور</span>
+                <span className="text-base font-black text-emerald-700 font-mono">
+                  {syncStatus.remoteStatus.records ?? 0}
+                </span>
+              </div>
+              <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                <span className="text-[11px] text-slate-500 block">شناسه دستگاه (device_id)</span>
+                <span className="text-xs font-bold text-slate-800 font-mono" dir="ltr">
+                  {syncStatus.deviceId || syncStatus.remoteStatus.device_id || 'نامشخص'}
+                </span>
+              </div>
+              <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                <span className="text-[11px] text-slate-500 block">آخرین batch_id تاییدشده</span>
+                <span className="text-[11px] font-bold text-sky-800 font-mono break-all" dir="ltr">
+                  {syncStatus.remoteStatus.last_batch?.batch_id || 'ثبت نشده'}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Endpoint Configuration Card (No client-side API key input; server env enforced) */}
           <form onSubmit={handleSaveSyncConfig} className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 flex-wrap gap-2">
               <div className="flex items-center gap-2">
                 <Settings className="w-4 h-4 text-sky-700" />
                 <h4 className="text-xs font-black text-slate-900">تنظیمات نشانی سرور مقصد همگام‌سازی ابری</h4>
               </div>
-              <span className="text-[11px] text-slate-500 font-mono">
-                {syncStatus?.hasApiKey ? 'کلید احراز هویت (Bearer): تنظیم شده' : 'بدون کلید احراز هویت'}
+              <span className="text-[11px] text-slate-600 font-mono">
+                {syncStatus?.hasApiKey
+                  ? 'CLOUD_SYNC_API_KEY: تنظیم شده در متغیر محیطی سرور'
+                  : 'CLOUD_SYNC_API_KEY: در متغیر محیطی سرور تنظیم نشده'}
               </span>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               <div>
-                <label className="block font-bold text-slate-700 mb-1">نشانی وب‌هوک یا API پورتال مقصد (HTTPS):</label>
+                <label className="block font-bold text-slate-700 mb-1">نشانی پایه سرویس همگام‌سازی (CLOUD_SYNC_ENDPOINT):</label>
                 <input
                   type="url"
                   dir="ltr"
                   value={targetUrlInput}
                   onChange={(e) => setTargetUrlInput(e.target.value)}
-                  placeholder="https://portal.mehreganpetclinic.ir/api/clinic-sync"
+                  placeholder="https://mehreganpetclinic.ir/cloud-sync"
                   className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50 font-mono text-xs outline-none focus:ring-2 focus:ring-sky-600"
                 />
               </div>
 
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">کلید امنیتی API مقصد (Bearer Token - اختیاری):</label>
-                <input
-                  type="password"
-                  dir="ltr"
-                  value={apiKeyInput}
-                  onChange={(e) => setApiKeyInput(e.target.value)}
-                  placeholder={syncStatus?.hasApiKey ? '•••••••• (برای تغییر مقدار جدید وارد کنید)' : 'مثال: sync_live_...'}
-                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50 font-mono text-xs outline-none focus:ring-2 focus:ring-sky-600"
-                />
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-center gap-1">
+                <div className="font-bold text-slate-700">وضعیت کلید امنیتی و شناسه سرور:</div>
+                <div className="text-[11px] text-slate-500">
+                  کلید احراز هویت منحصراً از متغیر محیطی سمت سرور خوانده می‌شود و هرگز در مرورگر نگهداری یا ویرایش نمی‌شود.
+                </div>
               </div>
             </div>
 

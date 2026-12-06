@@ -820,13 +820,21 @@ interface PersistentClinicStore {
     lastError?: string | null;
   };
   cloudSyncConfig?: {
+    enabled?: boolean;
     targetUrl: string;
     apiKey?: string;
+    deviceId?: string;
     autoSyncEnabled: boolean;
     lastSyncTime?: string | null;
     lastSyncStatus?: 'never' | 'success' | 'error';
     lastError?: string | null;
     lastSyncedCount?: number;
+    lastHttpStatus?: number | null;
+    pendingBatchId?: string | null;
+    pendingBatchHash?: string | null;
+    consecutiveFailures?: number;
+    nextRetryAt?: string | null;
+    lastRemoteStatus?: any;
   };
   baleBotConfig?: {
     botToken?: string;
@@ -893,13 +901,21 @@ const defaultClinicStore: PersistentClinicStore = {
     checkIntervalSec: 30,
   },
   cloudSyncConfig: {
-    targetUrl: (process.env.CLOUD_SYNC_ENDPOINT || '').trim(),
-    apiKey: (process.env.CLOUD_SYNC_API_KEY || '').trim(),
+    enabled: (process.env.CLOUD_SYNC_ENABLED || '').trim().toLowerCase() === 'true',
+    targetUrl: (process.env.CLOUD_SYNC_ENDPOINT || '').trim().replace(/\/+$/, ''),
+    apiKey: '',
+    deviceId: '',
     autoSyncEnabled: false,
     lastSyncTime: null,
     lastSyncStatus: 'never',
     lastError: null,
     lastSyncedCount: 0,
+    lastHttpStatus: null,
+    pendingBatchId: null,
+    pendingBatchHash: null,
+    consecutiveFailures: 0,
+    nextRetryAt: null,
+    lastRemoteStatus: null,
   },
   baleBotConfig: {
     botToken: (process.env.BALE_BOT_TOKEN || '').trim(),
@@ -6937,43 +6953,205 @@ app.post('/api/dvr/test-channel', async (req: Request, res: Response) => {
   });
 });
 
-// Real Cloud Sync Config, Queue & Delivery Trigger
+// Real Cloud Sync Config, Queue & Delivery Trigger (/v1/status & /v1/push)
 function getEffectiveCloudSyncConfig() {
   const cfg = store.cloudSyncConfig || defaultClinicStore.cloudSyncConfig!;
+  const envEnabledRaw = (process.env.CLOUD_SYNC_ENABLED || '').trim().toLowerCase();
+  const envUrl = (process.env.CLOUD_SYNC_ENDPOINT || '').trim();
+  const envApiKey = (process.env.CLOUD_SYNC_API_KEY || '').trim();
+  const rawEndpoint = (envUrl || cfg.targetUrl || '').trim().replace(/\/+$/, '');
+  const apiKey = (envApiKey || cfg.apiKey || '').trim();
+
+  let enabled = false;
+  if (envEnabledRaw === 'false' || envEnabledRaw === '0' || envEnabledRaw === 'off') {
+    enabled = false;
+  } else if (envEnabledRaw === 'true' || envEnabledRaw === '1' || envEnabledRaw === 'yes') {
+    enabled = true;
+  } else {
+    enabled = Boolean(cfg.enabled ?? Boolean(rawEndpoint));
+  }
+
+  const sanitizedHost = (os.hostname() || 'clinic-server')
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]/g, '-')
+    .replace(/^-+|-+$/g, '') || 'clinic-server';
+  const deviceId = (process.env.CLOUD_SYNC_DEVICE_ID || cfg.deviceId || `mehregan-${sanitizedHost}`).trim();
+
+  if (!store.cloudSyncConfig) {
+    store.cloudSyncConfig = { ...defaultClinicStore.cloudSyncConfig!, deviceId };
+  } else if (!store.cloudSyncConfig.deviceId) {
+    store.cloudSyncConfig.deviceId = deviceId;
+  }
+
   return {
-    targetUrl: (process.env.CLOUD_SYNC_ENDPOINT || cfg.targetUrl || '').trim(),
-    apiKey: (process.env.CLOUD_SYNC_API_KEY || cfg.apiKey || '').trim(),
+    enabled,
+    targetUrl: rawEndpoint,
+    apiKey,
+    deviceId,
     autoSyncEnabled: Boolean(cfg.autoSyncEnabled),
     lastSyncTime: cfg.lastSyncTime || null,
     lastSyncStatus: cfg.lastSyncStatus || 'never',
     lastError: cfg.lastError || null,
     lastSyncedCount: cfg.lastSyncedCount || 0,
+    lastHttpStatus: cfg.lastHttpStatus ?? null,
+    pendingBatchId: cfg.pendingBatchId || null,
+    pendingBatchHash: cfg.pendingBatchHash || null,
+    consecutiveFailures: Number(cfg.consecutiveFailures || 0),
+    nextRetryAt: cfg.nextRetryAt || null,
+    lastRemoteStatus: cfg.lastRemoteStatus || null,
   };
 }
 
-app.get('/api/sync/status', (_req: Request, res: Response) => {
+function buildCloudSyncEndpointUrl(baseEndpoint: string, suffix: '/v1/status' | '/v1/push'): string {
+  const clean = baseEndpoint.replace(/\/+$/, '');
+  if (clean.endsWith('/v1/status') || clean.endsWith('/v1/push')) {
+    return clean.replace(/\/v1\/(status|push)$/, suffix);
+  }
+  return `${clean}${suffix}`;
+}
+
+async function fetchRemoteCloudSyncStatus(cfg: ReturnType<typeof getEffectiveCloudSyncConfig>) {
+  const statusUrl = buildCloudSyncEndpointUrl(cfg.targetUrl, '/v1/status');
+  const urlCheck = await validateExternalHttpUrl(statusUrl);
+  if (!urlCheck.valid || !urlCheck.normalizedUrl) {
+    return {
+      ok: false,
+      httpStatus: null as number | null,
+      errorCode: urlCheck.errorCode || 'INVALID_URL',
+      error: urlCheck.reason || 'نشانی سرور همگام‌سازی نامعتبر است.',
+      statusUrl,
+      data: null as any,
+      durationMs: 0,
+    };
+  }
+
+  const startedAt = Date.now();
+  try {
+    const response = await fetch(urlCheck.normalizedUrl, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    const durationMs = Date.now() - startedAt;
+    const rawBody = await response.text().catch(() => '');
+    let parsed: any = null;
+    try {
+      parsed = rawBody ? JSON.parse(rawBody) : null;
+    } catch {
+      parsed = null;
+    }
+
+    if (response.status !== 200 || (parsed && parsed.ok === false)) {
+      const serverErr =
+        parsed?.error ||
+        parsed?.message ||
+        rawBody.slice(0, 250) ||
+        `پاسخ غیرموفق از GET /v1/status (HTTP ${response.status})`;
+      return {
+        ok: false,
+        httpStatus: response.status,
+        errorCode: `HTTP_${response.status}`,
+        error: serverErr,
+        statusUrl: urlCheck.normalizedUrl,
+        data: parsed,
+        rawSnippet: rawBody.slice(0, 300),
+        durationMs,
+      };
+    }
+
+    return {
+      ok: true,
+      httpStatus: 200,
+      errorCode: null,
+      error: null,
+      statusUrl: urlCheck.normalizedUrl,
+      data: parsed,
+      durationMs,
+    };
+  } catch (err: any) {
+    const durationMs = Date.now() - startedAt;
+    const errorCode = err?.cause?.code || err?.code || err?.name || 'NETWORK_ERROR';
+    return {
+      ok: false,
+      httpStatus: null,
+      errorCode,
+      error: `خطای شبکه در ارتباط با GET /v1/status (${errorCode}): ${err?.message || 'اتصال برقرار نشد'}`,
+      statusUrl: urlCheck.normalizedUrl,
+      data: null,
+      durationMs,
+    };
+  }
+}
+
+app.get('/api/sync/status', async (_req: Request, res: Response) => {
   const cfg = getEffectiveCloudSyncConfig();
-  const isConfigured = Boolean(cfg.targetUrl);
+  const isConfigured = Boolean(cfg.enabled && cfg.targetUrl);
   const queue = Array.isArray(store.syncQueue) ? store.syncQueue : [];
-  res.json({
+
+  let remoteStatus: any = cfg.lastRemoteStatus || null;
+  let remoteHttpStatus: number | null = null;
+  let remoteError: string | null = cfg.lastError;
+  let remoteErrorCode: string | null = null;
+  let statusEndpointUrl: string | null = null;
+  let isOnline = false;
+
+  if (cfg.enabled && cfg.targetUrl) {
+    const remoteRes = await fetchRemoteCloudSyncStatus(cfg);
+    statusEndpointUrl = remoteRes.statusUrl;
+    remoteHttpStatus = remoteRes.httpStatus;
+    if (remoteRes.ok && remoteRes.data) {
+      isOnline = true;
+      remoteStatus = remoteRes.data;
+      remoteError = null;
+      if (store.cloudSyncConfig) {
+        store.cloudSyncConfig.lastRemoteStatus = remoteRes.data;
+        store.cloudSyncConfig.lastHttpStatus = 200;
+        if (remoteRes.data.last_batch?.received_at && !store.cloudSyncConfig.lastSyncTime) {
+          store.cloudSyncConfig.lastSyncTime = remoteRes.data.last_batch.received_at;
+        }
+        saveStore();
+      }
+    } else {
+      isOnline = false;
+      remoteError = remoteRes.error;
+      remoteErrorCode = remoteRes.errorCode || null;
+      if (store.cloudSyncConfig) {
+        store.cloudSyncConfig.lastHttpStatus = remoteRes.httpStatus;
+        store.cloudSyncConfig.lastError = remoteError;
+        saveStore();
+      }
+    }
+  }
+
+  return res.json({
+    enabled: cfg.enabled,
     isConfigured,
-    isOnline: Boolean(isConfigured && cfg.lastSyncStatus === 'success'),
+    isOnline,
     targetUrl: cfg.targetUrl || null,
+    statusEndpointUrl,
+    deviceId: cfg.deviceId,
     hasApiKey: Boolean(cfg.apiKey),
     autoSyncEnabled: cfg.autoSyncEnabled,
-    lastSyncTime: cfg.lastSyncTime,
-    lastSyncStatus: cfg.lastSyncStatus,
-    lastError: cfg.lastError,
-    lastSyncedCount: cfg.lastSyncedCount,
-    nextScheduledSync: isConfigured && cfg.autoSyncEnabled ? 'فعال (هر ۶۰ دقیقه)' : 'غیرفعال (پیکربندی‌نشده)',
+    lastSyncTime: remoteStatus?.last_batch?.received_at || cfg.lastSyncTime || null,
+    lastSyncStatus: isOnline ? 'success' : cfg.lastSyncStatus,
+    lastError: remoteError,
+    remoteErrorCode,
+    remoteHttpStatus,
+    remoteStatus,
+    lastSyncedCount: remoteStatus?.records ?? cfg.lastSyncedCount,
+    consecutiveFailures: cfg.consecutiveFailures,
+    nextRetryAt: cfg.nextRetryAt || null,
     pendingRecordsCount: queue.filter((s: any) => s.status === 'pending').length,
     queue,
   });
 });
 
 app.post('/api/sync/config', requireRoles(['admin', 'it_developer']), async (req: Request, res: Response) => {
-  const { targetUrl, apiKey, autoSyncEnabled } = req.body || {};
-  const cleanUrl = String(targetUrl || '').trim();
+  const { targetUrl, autoSyncEnabled, enabled } = req.body || {};
+  const cleanUrl = String(targetUrl || '').trim().replace(/\/+$/, '');
   if (cleanUrl) {
     const check = await validateExternalHttpUrl(cleanUrl);
     if (!check.valid) {
@@ -6987,11 +7165,8 @@ app.post('/api/sync/config', requireRoles(['admin', 'it_developer']), async (req
   const existing = store.cloudSyncConfig || { ...defaultClinicStore.cloudSyncConfig! };
   store.cloudSyncConfig = {
     ...existing,
+    enabled: typeof enabled === 'boolean' ? enabled : existing.enabled,
     targetUrl: cleanUrl,
-    apiKey:
-      typeof apiKey === 'string' && !apiKey.includes('••••')
-        ? apiKey.trim()
-        : existing.apiKey,
     autoSyncEnabled: typeof autoSyncEnabled === 'boolean' ? autoSyncEnabled : existing.autoSyncEnabled,
     lastError: cleanUrl ? existing.lastError : 'آدرس همگام‌سازی حذف شد.',
     lastSyncStatus: cleanUrl ? existing.lastSyncStatus : 'never',
@@ -7007,6 +7182,20 @@ app.post('/api/sync/trigger', requireAuth, async (req: Request, res: Response) =
   const cfg = getEffectiveCloudSyncConfig();
   const pendingItems = (store.syncQueue || []).filter((s: any) => s.status === 'pending');
 
+  if (!cfg.enabled) {
+    const errMsg = 'سرویس همگام‌سازی ابری غیرفعال است (CLOUD_SYNC_ENABLED=true تنظیم نشده است).';
+    return res.status(422).json({
+      success: false,
+      error: errMsg,
+      diagnostics: {
+        stage: 'config_validation',
+        errorCode: 'CLOUD_SYNC_DISABLED',
+        targetUrl: cfg.targetUrl || null,
+        pendingCount: pendingItems.length,
+      },
+    });
+  }
+
   if (!cfg.targetUrl) {
     const errMsg = 'آدرس سرور یا پورتال مقصد همگام‌سازی ابری (CLOUD_SYNC_ENDPOINT) تنظیم نشده است.';
     if (!store.cloudSyncConfig) store.cloudSyncConfig = { ...defaultClinicStore.cloudSyncConfig! };
@@ -7021,12 +7210,31 @@ app.post('/api/sync/trigger', requireAuth, async (req: Request, res: Response) =
         errorCode: 'SYNC_ENDPOINT_NOT_CONFIGURED',
         targetUrl: null,
         pendingCount: pendingItems.length,
-        hint: 'برای ارسال واقعی اطلاعات، نشانی HTTPS پورتال مقصد را در تنظیمات همگام‌سازی ابری وارد و ذخیره کنید.',
+        hint: 'متغیر محیطی CLOUD_SYNC_ENDPOINT را در تنظیمات سرور قرار دهید.',
       },
     });
   }
 
-  const urlCheck = await validateExternalHttpUrl(cfg.targetUrl);
+  if (!cfg.apiKey) {
+    const errMsg = 'کلید احراز هویت همگام‌سازی ابری (CLOUD_SYNC_API_KEY) تنظیم نشده است.';
+    if (!store.cloudSyncConfig) store.cloudSyncConfig = { ...defaultClinicStore.cloudSyncConfig! };
+    store.cloudSyncConfig.lastSyncStatus = 'error';
+    store.cloudSyncConfig.lastError = errMsg;
+    saveStore();
+    return res.status(422).json({
+      success: false,
+      error: errMsg,
+      diagnostics: {
+        stage: 'config_validation',
+        errorCode: 'SYNC_API_KEY_MISSING',
+        targetUrl: cfg.targetUrl,
+        pendingCount: pendingItems.length,
+      },
+    });
+  }
+
+  const pushUrl = buildCloudSyncEndpointUrl(cfg.targetUrl, '/v1/push');
+  const urlCheck = await validateExternalHttpUrl(pushUrl);
   if (!urlCheck.valid || !urlCheck.normalizedUrl) {
     if (!store.cloudSyncConfig) store.cloudSyncConfig = { ...defaultClinicStore.cloudSyncConfig! };
     store.cloudSyncConfig.lastSyncStatus = 'error';
@@ -7038,103 +7246,205 @@ app.post('/api/sync/trigger', requireAuth, async (req: Request, res: Response) =
       diagnostics: {
         stage: 'url_validation',
         errorCode: urlCheck.errorCode,
-        targetUrl: cfg.targetUrl,
+        targetUrl: pushUrl,
       },
     });
   }
 
-  const startedAt = Date.now();
+  // Build canonical records array (real queued delta items OR real clinic summary record)
+  const nowIso = new Date().toISOString();
+  const records =
+    pendingItems.length > 0
+      ? pendingItems.map((item: any) => ({
+          id: String(item.id || item.recordId),
+          record_type: String(item.recordType || 'sync_item'),
+          record_id: String(item.recordId || item.id),
+          action: String(item.action || 'upsert'),
+          created_at: item.createdAt || nowIso,
+          payload: item.payload ?? item,
+        }))
+      : [
+          {
+            id: `clinic-sync-${(store.patients || []).length}-${(store.visits || []).length}-${(store.invoices || []).length}`,
+            record_type: 'clinic_sync_checkpoint',
+            clinic_name: store.clinicProfile?.clinicName || 'کلینیک دامپزشکی مهرگان',
+            summary_counts: {
+              patients: (store.patients || []).length,
+              owners: (store.owners || []).length,
+              visits: (store.visits || []).length,
+              vaccinations: (store.vaccinations || []).length,
+              invoices: (store.invoices || []).length,
+            },
+            synced_at: nowIso,
+          },
+        ];
+
+  // Stable & unique batch_id: reuse same batch_id across retries of identical pending content
+  const stableFingerprintInput =
+    pendingItems.length > 0
+      ? JSON.stringify(pendingItems.map((i: any) => i.id || i.recordId))
+      : `checkpoint-${(store.patients || []).length}-${(store.visits || []).length}-${(store.invoices || []).length}`;
+  const batchHash = createHash('sha256').update(stableFingerprintInput).digest('hex').slice(0, 16);
+
+  if (!store.cloudSyncConfig) store.cloudSyncConfig = { ...defaultClinicStore.cloudSyncConfig! };
+  const batchId =
+    store.cloudSyncConfig.pendingBatchId && store.cloudSyncConfig.pendingBatchHash === batchHash
+      ? store.cloudSyncConfig.pendingBatchId
+      : `mehregan-${Date.now()}-${batchHash.slice(0, 8)}`;
+
+  store.cloudSyncConfig.pendingBatchId = batchId;
+  store.cloudSyncConfig.pendingBatchHash = batchHash;
+  saveStore();
+
   const payload = {
-    source: 'mehregan-clinic-server',
-    clinicName: store.clinicProfile?.clinicName || 'کلینیک دامپزشکی مهرگان',
-    generatedAt: new Date().toISOString(),
-    summaryCounts: {
-      patients: (store.patients || []).length,
-      owners: (store.owners || []).length,
-      visits: (store.visits || []).length,
-      vaccinations: (store.vaccinations || []).length,
-      invoices: (store.invoices || []).length,
-    },
-    pendingQueueItems: pendingItems,
+    batch_id: batchId,
+    device_id: cfg.deviceId,
+    records,
   };
 
-  try {
-    const response = await fetch(urlCheck.normalizedUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(8000),
-    });
-    const rawBody = await response.text().catch(() => '');
-    const durationMs = Date.now() - startedAt;
+  // Exponential backoff on transient HTTP (429 / 5xx) or network errors
+  const maxAttempts = 3;
+  const backoffDelaysMs = [500, 1000];
+  const appliedBackoffsMs: number[] = [];
+  const startedAt = Date.now();
+  let lastHttpStatus: number | null = null;
+  let lastErrorCode = 'UNKNOWN_ERROR';
+  let lastErrorMessage = 'خطای نامشخص در ارسال همگام‌سازی';
+  let lastResponseSnippet = '';
+  let lastParsedBody: any = null;
 
-    if (!response.ok) {
-      const errMsg = `سرور مقصد همگام‌سازی خطای HTTP ${response.status} برگرداند.`;
-      if (!store.cloudSyncConfig) store.cloudSyncConfig = { ...defaultClinicStore.cloudSyncConfig! };
-      store.cloudSyncConfig.lastSyncStatus = 'error';
-      store.cloudSyncConfig.lastError = errMsg;
-      saveStore();
-      return res.status(502).json({
-        success: false,
-        error: errMsg,
-        diagnostics: {
-          stage: 'remote_http_response',
-          targetUrl: urlCheck.normalizedUrl,
-          httpStatus: response.status,
-          statusText: response.statusText,
-          durationMs,
-          responseSnippet: rawBody.slice(0, 300),
-          pendingCount: pendingItems.length,
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const response = await fetch(urlCheck.normalizedUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${cfg.apiKey}`,
         },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(8000),
       });
+      lastHttpStatus = response.status;
+      const rawBody = await response.text().catch(() => '');
+      lastResponseSnippet = rawBody.slice(0, 400);
+      try {
+        lastParsedBody = rawBody ? JSON.parse(rawBody) : null;
+      } catch {
+        lastParsedBody = null;
+      }
+
+      if (response.status === 200) {
+        const durationMs = Date.now() - startedAt;
+        const completedAt = lastParsedBody?.received_at || new Date().toISOString();
+        store.syncQueue = (store.syncQueue || []).map((item: any) =>
+          item.status === 'pending' ? { ...item, status: 'synced', syncedAt: completedAt, batchId } : item
+        );
+        db.syncQueue = store.syncQueue;
+
+        store.cloudSyncConfig.lastSyncStatus = 'success';
+        store.cloudSyncConfig.lastSyncTime = completedAt;
+        store.cloudSyncConfig.lastError = null;
+        store.cloudSyncConfig.lastHttpStatus = 200;
+        store.cloudSyncConfig.lastSyncedCount = records.length;
+        store.cloudSyncConfig.pendingBatchId = null;
+        store.cloudSyncConfig.pendingBatchHash = null;
+        store.cloudSyncConfig.consecutiveFailures = 0;
+        store.cloudSyncConfig.nextRetryAt = null;
+        if (lastParsedBody) {
+          store.cloudSyncConfig.lastRemoteStatus = {
+            ...(store.cloudSyncConfig.lastRemoteStatus || {}),
+            last_batch: {
+              batch_id: batchId,
+              device_id: cfg.deviceId,
+              received_at: completedAt,
+              count: records.length,
+              ...(typeof lastParsedBody === 'object' ? lastParsedBody : {}),
+            },
+          };
+        }
+        saveStore();
+
+        const liveStatus = await fetchRemoteCloudSyncStatus(cfg);
+        return res.status(200).json({
+          success: true,
+          message: `همگام‌سازی واقعی با پاسخ HTTP 200 در ${durationMs}ms با موفقیت انجام شد.`,
+          batchId,
+          deviceId: cfg.deviceId,
+          syncedAt: completedAt,
+          syncedCount: records.length,
+          httpStatus: 200,
+          durationMs,
+          attempts: attempt,
+          pushResponse: lastParsedBody,
+          remoteStatus: liveStatus.ok ? liveStatus.data : null,
+        });
+      }
+
+      const serverMsg =
+        lastParsedBody?.error ||
+        lastParsedBody?.message ||
+        rawBody.slice(0, 200) ||
+        response.statusText;
+      lastErrorCode = `HTTP_${response.status}`;
+      lastErrorMessage = `سرور مقصد همگام‌سازی خطای HTTP ${response.status} برگرداند${serverMsg ? `: ${serverMsg}` : ''}`;
+
+      const retryable = response.status === 429 || response.status >= 500;
+      if (!retryable || attempt === maxAttempts) {
+        break;
+      }
+    } catch (err: any) {
+      lastHttpStatus = null;
+      lastErrorCode = err?.cause?.code || err?.code || err?.name || 'NETWORK_ERROR';
+      lastErrorMessage = `خطای شبکه در ارتباط با سرور مقصد (${lastErrorCode}): ${err?.message || 'اتصال برقرار نشد'}`;
+      if (attempt === maxAttempts) {
+        break;
+      }
     }
 
-    const nowIso = new Date().toISOString();
-    store.syncQueue = (store.syncQueue || []).map((item: any) =>
-      item.status === 'pending' ? { ...item, status: 'synced', syncedAt: nowIso } : item
-    );
-    db.syncQueue = store.syncQueue;
-    if (!store.cloudSyncConfig) store.cloudSyncConfig = { ...defaultClinicStore.cloudSyncConfig! };
-    store.cloudSyncConfig.lastSyncStatus = 'success';
-    store.cloudSyncConfig.lastSyncTime = nowIso;
-    store.cloudSyncConfig.lastError = null;
-    store.cloudSyncConfig.lastSyncedCount = pendingItems.length;
-    saveStore();
-
-    return res.json({
-      success: true,
-      message: `همگام‌سازی واقعی با پورتال مقصد (${urlCheck.normalizedUrl}) در ${durationMs}ms انجام شد.`,
-      syncedAt: nowIso,
-      syncedCount: pendingItems.length,
-      httpStatus: response.status,
-      durationMs,
-    });
-  } catch (err: any) {
-    const durationMs = Date.now() - startedAt;
-    const errorCode = err?.cause?.code || err?.code || err?.name || 'NETWORK_ERROR';
-    const errMsg = `برقراری ارتباط با پورتال همگام‌سازی ابری ناموفق بود (${errorCode}).`;
-    if (!store.cloudSyncConfig) store.cloudSyncConfig = { ...defaultClinicStore.cloudSyncConfig! };
-    store.cloudSyncConfig.lastSyncStatus = 'error';
-    store.cloudSyncConfig.lastError = `${errMsg}: ${err?.message || ''}`.trim();
-    saveStore();
-
-    return res.status(502).json({
-      success: false,
-      error: errMsg,
-      diagnostics: {
-        stage: 'network_delivery',
-        targetUrl: urlCheck.normalizedUrl,
-        errorCode,
-        reason: err?.message || 'خطای شبکه یا انقضای زمان اتصال',
-        durationMs,
-        pendingCount: pendingItems.length,
-      },
-    });
+    const delayMs = backoffDelaysMs[attempt - 1] ?? 1000 * Math.pow(2, attempt - 1);
+    appliedBackoffsMs.push(delayMs);
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
+
+  // All attempts failed or non-retryable error (strict non-200 failure reporting)
+  const durationMs = Date.now() - startedAt;
+  const nextFailures = Number(store.cloudSyncConfig.consecutiveFailures || 0) + 1;
+  const nextDelayMs = Math.min(300_000, 1000 * Math.pow(2, nextFailures - 1));
+  const nextRetryAt = new Date(Date.now() + nextDelayMs).toISOString();
+
+  store.cloudSyncConfig.lastSyncStatus = 'error';
+  store.cloudSyncConfig.lastError = lastErrorMessage;
+  store.cloudSyncConfig.lastHttpStatus = lastHttpStatus;
+  store.cloudSyncConfig.consecutiveFailures = nextFailures;
+  store.cloudSyncConfig.nextRetryAt = nextRetryAt;
+  saveStore();
+
+  // Also test GET /v1/status on network failure for clearer diagnostics
+  const statusProbe = lastHttpStatus === null ? await fetchRemoteCloudSyncStatus(cfg) : null;
+
+  return res.status(502).json({
+    success: false,
+    error: lastErrorMessage,
+    diagnostics: {
+      stage: lastHttpStatus !== null ? 'remote_http_response' : 'network_delivery',
+      targetUrl: urlCheck.normalizedUrl,
+      batchId,
+      deviceId: cfg.deviceId,
+      httpStatus: lastHttpStatus,
+      errorCode: lastErrorCode,
+      attempts: maxAttempts,
+      backoffAppliedMs: appliedBackoffsMs,
+      consecutiveFailures: nextFailures,
+      nextRetryDelayMs: nextDelayMs,
+      nextRetryAt,
+      durationMs,
+      pendingCount: pendingItems.length,
+      responseSnippet: lastResponseSnippet || undefined,
+      statusProbeHttpStatus: statusProbe ? statusProbe.httpStatus : undefined,
+      statusProbeError: statusProbe && !statusProbe.ok ? statusProbe.error : undefined,
+    },
+  });
 });
 
 // Legacy Data Migration & Cleansing
